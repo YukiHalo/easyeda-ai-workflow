@@ -36,6 +36,7 @@
 **接口索引**（调某个接口之前，先看它牵涉的坑；也可以直接在本文里搜接口名）
 
 - `dmt_EditorControl.activateDocument` → #51
+- `dmt_EditorControl.openLibraryDocument` → #85
 - `dmt_EditorControl.save` → ㊼
 - `dmt_EditorControl.zoomTo` → #75
 - `dmt_Project.getCurrentProjectInfo` → #73
@@ -48,17 +49,17 @@
 - `lib_LibrariesList.getProjectLibraryUuid` → #66
 - `pcb_Document.getPrimitivesInRegion` → #83
 - `pcb_Document.importChanges` → ㉑
-- `pcb_Document.save` → ㊼ #65
+- `pcb_Document.save` → ㊼ #65 #85
 - `pcb_Drc` → ㊾
-- `pcb_Drc.check` → ㊾
+- `pcb_Drc.check` → ㊾ #86
 - `pcb_Drc.getAllRuleConfigurations` → #65
-- `pcb_Net.getNetlist` → #71
+- `pcb_Net.getNetlist` → #71 #86
 - `pcb_PrimitiveArc` → #70
 - `pcb_PrimitiveComponent.getAll` → #54 #57
 - `pcb_PrimitiveLine.getAll` → #70
 - `pcb_PrimitivePad` → #67
 - `pcb_PrimitivePad.getAll` → ㉙ #54
-- `pcb_PrimitivePad.modify` → ㉘ #75
+- `pcb_PrimitivePad.modify` → ㉘ #75 #85
 - `pcb_PrimitivePad.net` → ㉙
 - `pcb_PrimitiveVia` → ㉘
 - `sch_Document.save` → ㉞ ㊼ #76
@@ -74,8 +75,9 @@
 - `sch_PrimitiveWire.getAll` → ②
 - `sch_PrimitiveWire.modify` → #61
 - `sys_FileManager.getDocumentFootprintSources` → #54 #75
+- `sys_FileManager.getDocumentSource` → #85 #86
 - `sys_FileManager.importProjectByProjectFile` → ㊽
-- `sys_FileManager.setDocumentSource` → #66
+- `sys_FileManager.setDocumentSource` → #66 #85 #86
 - `sys_FileSystem.readFileFromFileSystem` → ㊽
 
 <!-- 生成结束 -->
@@ -1163,6 +1165,11 @@ EDA“器件标准化”面板有单价/库存列。官方 `LIB_Device` 文档�
 > 命中：
 > - 2026-10-07 实证（原文）
 > - 2026-10-07 晚 有极性件换料:两家 0805 LED 的脚号正好相反
+> - 2026-11-07 实测：两种电容库符号的基准轴相差90°，保留同一个rotation并不能保留图面方向。
+
+**补充实证（2026-11-07，3.2.149）**：更换电容封装后，中心及rotation均保留，但新旧符号的默认轴不同，原来的水平引脚变成竖向，引出的端口文字越过分区框。应比较替换前后每脚相对中心的坐标与功能，用新符号所需的角度恢复原图方向，再按脚功能接线；不要为了“rotation数值没变”牺牲实际图面和连接。旋转前后都要核对逐脚网表，并明确记录这一符号角度例外，不能据此随意改PCB角度。
+
+同次尝试直接对已连线netport调用`setState_Rotation()`后，逐脚网表diff不为空，已按源码备份回滚；原因尚未确认，不能把这个操作当作只转文字。优先调整目标器件符号并重建必要的端口和引线；旋转网络图元后必须重新核对真实连通性，不能只检查属性回读和截图。
 
 **实证(2026-10-07)**:
 - 例一,双向 TVS 换耐压档(如 SMAJ30CA → SMAJ26CA):两脚相对坐标完全一致(脚名 1/2 变 K/A,双向管无所谓),原位替换后网表逐网不变,只有这颗件的属性变(含封装名:两个料的库封装尺寸略有不同)。
@@ -1213,3 +1220,37 @@ EDA“器件标准化”面板有单价/库存列。官方 `LIB_Device` 文档�
 - 框选查询碰到这种多子路径填充抛「单多边形验证不通过」(桥接返回 HTTP 500);同一个错以前也在一个 Type-C 座(多边形焊盘)附近出现过(#83)。
 - 刚用 API 建的字(默认字体)和填充,截图里都没有;保存 → 关闭 → 重开后才出现。
 - 相关:PCB 手册 §1.4、§3.11,#83。
+
+<a name="pit-85"></a>
+
+### #85 ✅ 🔴 PCB 实例焊盘直接改形可能只改画布，异形用局部封装的 PAD 源码
+
+> 标签：PCB、器件与库、执行与回读 ｜ 静默：是 ｜ 置顶：否 ｜ 频度初值：1
+> 摘要：普通尺寸用板上焊盘属性并重开检查；异形先确认 PCB 器件的局部封装，单独打开并定点写 PAD 源码，保存后重开 PCB、核原生轮廓与逐脚网络。
+> 命中：
+> - 2026-11-28 实测：更改板载测试焊盘直径及圆弧多边形轮廓。
+
+**实证（2026-11-28，嘉立创 EDA 专业版 3.2.149.88089769）**
+
+- 在 PCB 画布上对封装内焊盘调用 `pcb_PrimitivePad.modify` 改直径。接口返回新尺寸，画布也变大，保存并关闭重开后恢复旧值。通过 PCB 右侧属性面板改直径并保存，工程导出里新增了局部 `FOOTPRINT` 文档，器件的 `Footprint` 引用指向它，尺寸在重开后保留。
+- 在局部封装中，通过 `pcb_PrimitivePad.modify` 传入带圆弧的 `POLYGON` 元组。扁平路径写入后，焊盘和文档源码回读异常。单层路径数组可返回已修改的对象，下一次回读仍然失败。关闭未保存的测试页再打开，原焊盘仍可读。遇到同类症状先回读状态，已有备份时恢复未保存的测试页再继续。
+- 从一个已能正常读回的原生异形焊盘确认字段格式后，按实际 `footprint.uuid` 调 `dmt_EditorControl.openLibraryDocument` 打开局部封装。用 `sys_FileManager.getDocumentSource`、`sys_FileManager.setDocumentSource` 替换目标 `PAD.defaultPad` 为 `{"padType":"POLYGON","path":[...]}`，保留焊盘号与坐标。`pcb_Document.save` 后从导出工程复核，关闭重开 PCB 后形状和网络均保留。局部封装的标签名可沿用旧模板名，识别目标以 UUID 和实例引用为准。
+- 自定义阻焊后，未显式写的助焊扩展在此轮回读中变成了 0。测试点应显式核阻焊开窗、铜轮廓和禁钢网设置。异形焊盘的对象 getter 曾报告一个圆孔值，而原生 `PAD.hole` 为 `null`。孔属性以保存后的原生记录为准，发加工前再核钻孔文件。
+- 对照 DRC 时，个别异形测试点在既有未连通诊断中的名字从器件脚号变成局部焊盘 ID。先以 PCB 实例、焊盘号、网名及坐标比对，再判断诊断是否有新增。几何边界和丝印仍需单独复核。
+
+操作步骤见《PCB 操作手册》§3.13。#66 记录的是**从零新建工程库封装**的实测，本条针对**已存在的局部封装**。
+
+<a name="pit-86"></a>
+
+### #86 ✅ PCB 信号丝印用器件属性保留虚线，并在原理图匹配该自定义属性
+
+> 标签：PCB、器件与库、网表与 DRC ｜ 静默：是 ｜ 置顶：否 ｜ 频度初值：1
+> 摘要：需单独移动且指向器件中心的丝印，用顶层丝印上的可见 ATTR 绑定对应器件。自定义属性在两侧保持同名同值。拖动验证后检查器件坐标、逐脚网表与 DRC。
+> 命中：
+> - 2026-11-28 实测：测试点信号丝印从独立文字转为器件属性。
+
+独立 `STRING` 可以单独移动，无法显示指向器件中心的虚线。把文字改为原生 `ATTR` 时，保留文字位置和样式，填入 PCB 器件实例的 `parentId`，设置 `valueVisible`，保留原位号和原焊盘。用 `sys_FileManager.getDocumentSource` 取基线，`sys_FileManager.setDocumentSource` 仅替换目标文字，保存重开后核对文字、父对象与焊盘。
+
+新增仅存在于 PCB 的自定义属性后，`pcb_Drc.check` 报原理图与 PCB 网表不一致。通过 `pcb_Net.getNetlist` 和原理图网表按唯一 ID 比对，确认属性键值差异。给原理图对应器件补同名同值的隐藏属性后，新增的网表报错消失，逐脚连接未变。
+
+嘉立创 EDA 专业版 3.2.149.88089769 实测，单独拖动属性文字时焊盘中心保持原位，虚线指向器件中心。撤销测试移位后，按文字位置、父对象和网络回读，随后保存。操作见《PCB 操作手册》§3.13。
