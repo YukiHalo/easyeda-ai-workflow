@@ -14,9 +14,10 @@
 import sys, os, json
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import eda_cli
 import v2_rows
 
-JS = '''await eda.dmt_EditorControl.openDocument('%s');await new Promise(r=>setTimeout(r,1700));
+JS = eda_cli.open_page_js("'%s'") + '''
 const all=await eda.sch_PrimitiveComponent.getAll();
 const parts=all.filter(c=>c.getState_ComponentType()==='part');
 const boxes=[];
@@ -50,7 +51,7 @@ def overlap(a, b, pad):
 
 def find(page, n, w=120, h=40, clear=30):
     r = v2_rows.ex(JS % page, timeout=280)
-    if not r or 'HTTP' in r:
+    if not r:
         raise RuntimeError('读页面失败 %s' % r)
     boxes, (mnx, mny, mxx, mxy) = r['boxes'], r['bounds']
     got = []

@@ -2,14 +2,14 @@
 
 两组脚本，都只用 Python 标准库：
 
-1. `pcb_route_diff.py`：PCB 布线快照差异，离线比对，不连 bridge。
+1. `pcb_route_diff.py`：PCB 布线快照差异，离线比对，不连 EDA。
 2. `codex_*.py`：审查方自己拉数据、自己解析的参考实现（工具手册 §6.4），按 `project.json` 找项目和证据目录。
 
-两组脚本**导入时都不读文件、不连桥接、不打印**，配置和证据目录在真正用到时才加载。
+两组脚本**导入时都不读文件、不连 EDA、不打印**，配置和证据目录在真正用到时才加载。
 
 ## 一、PCB 布线快照差异
 
-`pcb_route_diff.py` 比较已导出的 PCB 快照，并将创建返回值与实际独立回读对账。它只使用 Python 标准库，不连接 bridge、不启动 EDA、不切换页面；输入文件只读，仅写 `--output` 指定的报告。模块导入无输出、无 EDA 副作用。
+`pcb_route_diff.py` 比较已导出的 PCB 快照，并将创建返回值与实际独立回读对账。它只使用 Python 标准库，不连接 EDA、不启动 EDA、不切换页面；输入文件只读，仅写 `--output` 指定的报告。模块导入无输出、无 EDA 副作用。
 
 ### 用法
 
@@ -53,9 +53,9 @@ python -X utf8 <本仓库>/tools/audit/pcb_route_diff.py --before audit/before.j
 
 ## 二、审查方自拉数据（codex_*.py）
 
-审查方不 import 执行方的导出 / 解析代码，自己从桥接拉、自己解析，再和执行方的说法逐项比。协议和"为什么"见工具手册 §6.4：执行方在审查时段不碰桥接；审查方只读（`openDocument` 切页读、`get*`），跑完切回运行前的前台文档（#51）；**跑之前确认用户不在 GUI 里**。脚本名里的 codex 只是沿用，谁当审查方都能用：
+审查方不 import 执行方的导出 / 解析代码，自己从绑定工程的 CLI 会话拉、自己解析，再和执行方的说法逐项比。协议和"为什么"见工具手册 §6.4：执行方在审查时段不操作目标会话；审查方只读（`openDocument` 切页读、`get*`），跑完切回运行前的前台文档（#51）；**跑之前确认用户不在 GUI 里**。脚本名里的 codex 只是沿用，谁当审查方都能用：
 
-- **子代理红队（默认做法，通用手册 §9.7）**：子代理默认不碰桥接。第 1～2 步由执行方跑（同样这两条命令，产物落在 `audit_dir`），子代理只拿执行方导出的 `live.enet.txt` / `page-pN.json` 跑第 3 步以后的离线脚本。第 1～2 步要审查方自己拉，就按工具手册 §6.4 先让执行方让出桥接，审查时段只有审查方一个在用。
+- **子代理红队（默认做法，通用手册 §9.7）**：子代理默认不操作目标会话。第 1～2 步由执行方跑（同样这两条命令，产物落在 `audit_dir`），子代理只拿执行方导出的 `live.enet.txt` / `page-pN.json` 跑第 3 步以后的离线脚本。第 1～2 步要审查方自己拉，就按工具手册 §6.4 先让执行方让出目标会话，审查时段只有审查方一个在用。
 - **Codex 等第二个 AI 交叉审查（备用，通用手册 §9.1～§9.6）**：按 §6.4 自己跑第 1～2 步。
 
 ### 顺序
@@ -64,7 +64,7 @@ python -X utf8 <本仓库>/tools/audit/pcb_route_diff.py --before audit/before.j
 
 | 步骤 | 命令 | 读 | 写 |
 |---|---|---|---|
-| 1 冻结门禁 | `codex_independent_audit.py` | 网表目录里最新的冻结文件 | `live.enet.txt`、`freeze-gate.json`（记着对的是哪个冻结文件和它的 SHA）、每次调桥接的记录 |
+| 1 冻结门禁 | `codex_independent_audit.py` | 网表目录里最新的冻结文件 | `live.enet.txt`、`freeze-gate.json`（记着对的是哪个冻结文件和它的 SHA）、每次调用 CLI的记录 |
 | 2 逐页拉 | `codex_independent_audit.py pages` | `freeze-gate.json`（门禁要过，而且对的就是现役冻结文件） | 先清掉上一轮的 `page-p*.json`，再写 `page-p1.json`…`page-pN.json`（N = `pages` 条数） |
 | 3 独立解析 | `codex_parse_netlist.py [执行方证据.md]` | `live.enet.txt` | `parsed.json`；给了证据文件再写 `netlist-comparison.json` |
 | 4 几何 | `codex_geometry.py` | `parsed.json`、每一页的 `page-pN.json`（核对里面记的页 uuid 就是 `pages` 第 N 条） | `geometry.json`、`live-parts.json` |
@@ -74,7 +74,7 @@ python -X utf8 <本仓库>/tools/audit/pcb_route_diff.py --before audit/before.j
 
 `catalog.json` 由审查方自己按 C 号拉（`lib_Device` 查到的库条目），存成 `{"C123": [条目, …]}`，每条要有 `supplierId` 和 `otherProperty`；本仓库不带采集脚本。
 
-每次调桥接都留一份 `<名字>.json` 记录：成功记 `response`，失败记 `http_error` / `url_error`。拉取失败的页留下的就是失败记录，第 4 步会认出来、不当成页数据用。
+每次调用 CLI都留一份 `<名字>.json` 记录：成功记 `response`，失败记 `cli_error`。拉取失败的页留下的就是失败记录，第 4 步会认出来、不当成页数据用。
 
 退出码（输出一律 UTF-8，编不了的字符替换掉，管道是 GBK 也不会崩）：
 
@@ -83,11 +83,11 @@ python -X utf8 <本仓库>/tools/audit/pcb_route_diff.py --before audit/before.j
 - `2`：没法开始，打一句话说明原因和该先跑哪一步，不抛栈。原因可能是：
   - `project.json` 找不到、JSON 语法错，或者某项类型不对；
   - 缺上一步的产物，或产物和现在对不上（门禁记录不是现役冻结文件、页数据不是配置里那一页）；
-  - 桥接连不上，或者返回了错误。
+  - CLI 会话连接失败，或者返回了错误。
 
 ### project.json 里用到的键
 
-通用键（`bridge`、`project_uuid`、`pages`、`netlist_dir`、`freeze_glob`、`nonelectrical_refs`）的含义见 `tools/project.py` 文件头。本目录另外用到：
+通用键（`project_uuid`、`pages`、`netlist_dir`、`freeze_glob`、`nonelectrical_refs`）的含义见 `tools/project.py` 文件头。本目录另外用到：
 
 - `audit_dir`：证据目录，相对项目根，默认 `codex-live`。
 - `audit`：可选，各脚本的板级参数。都不配时，`codex_distances.py` 会报错要你给要查的引脚；`codex_increment_check.py` 只出报告、不核对；其它脚本不需要它。
@@ -148,5 +148,5 @@ python -B -m unittest discover -s tools/audit -p "test_*.py"
   - 导入零副作用；缺 `project.json`、JSON 语法错、类型不对时说人话退出；
   - 几何按 `pages` 页数逐页审，页数据要对得上页 uuid；
   - `audit` 段各参数（引脚、证据文件、改名属性、增量预期）的读法；
-  - 用假桥接离线跑通"门禁 → 逐页拉 → 几何"，包括门禁记录过期、桥接连不上、某页 HTTP 500；
+  - 用模拟客户端离线跑通"门禁 → 逐页拉 → 几何"，包括门禁记录过期、CLI 会话连接失败、某页导出失败；
   - 起子进程查退出码、stderr 有没有 Traceback，以及本机编码管道下输出 µ、✅ 不崩。

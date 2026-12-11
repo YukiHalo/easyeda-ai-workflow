@@ -17,9 +17,10 @@ spec.json: {"page":"<页uuid>",
 import json, sys, os, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import eda_cli
 import v2_rows, v2_refreeze
 
-JS = '''await eda.dmt_EditorControl.openDocument('%(page)s');await new Promise(r=>setTimeout(r,1600));
+JS = eda_cli.open_page_js("'%(page)s'") + '''
 const LIB='0819f05c4eef4c71ace90d822a990e87';const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const DES=%(des)s,LCSC=%(lcsc)s,NETS=%(nets)s,POS=%(pos)s,VAL=%(value)s,POWER=new Set(%(power)s),STUB=%(stub)s;
 const all0=await eda.sch_PrimitiveComponent.getAll();
@@ -81,8 +82,9 @@ def flag_rot(spec):
             r[side][k] = int(v)
     return r
 
-def netmap():
-    n = v2_rows.ex("const f=await eda.sch_ManufactureData.getNetlistFile('x','Protel2');"
+def netmap(page=None):
+    guard = eda_cli.page_guard(page) if page else ''
+    n = v2_rows.ex(guard + "const f=await eda.sch_ManufactureData.getNetlistFile('x','Protel2');"
                    "return {s:f?await f.text():''};", timeout=150)
     s = (n or {}).get('s', '')
     if not s:
@@ -94,9 +96,8 @@ def main():
     spec = json.load(open(sys.argv[1], encoding='utf-8'))
     page = spec['page']
     # 导网表要求当前活动文档是原理图；PCB 当活动文档时 getNetlistFile 返回空
-    v2_rows.ex("await eda.dmt_EditorControl.openDocument('%s');"
-               "await new Promise(r=>setTimeout(r,1600));return {ok:1};" % page, timeout=200)
-    before = netmap()
+    v2_rows.ex(eda_cli.open_page_js(json.dumps(page)) + 'return true;', timeout=200)
+    before = netmap(page)
     POWER = sorted(v2_rows.power_nets())
     expect = {}
     for p in spec['parts']:
@@ -110,9 +111,6 @@ def main():
                        value=json.dumps(p.get('value')), power=json.dumps(POWER),
                        stub=int(spec.get('stub') or 10), rot=json.dumps(flag_rot(spec)))
         r = v2_rows.ex(js, timeout=220)
-        if isinstance(r, dict) and r.get('HTTP'):
-            print('  ⚠️ %s HTTP %s —— 等 6s 按位号幂等重跑' % (p['des'], r['HTTP']))
-            time.sleep(6); r = v2_rows.ex(js, timeout=220)
         if not r or r.get('ABORT') or r.get('err'):
             print('🔴 %s 失败: %s' % (p['des'], json.dumps(r, ensure_ascii=False)[:300])); return 1
         if r.get('SKIP'):
@@ -125,7 +123,7 @@ def main():
                   '要保留这个写法就按 #56 加 Display Value' % (p['value'], r['libValue']))
 
     time.sleep(2)
-    after = netmap()
+    after = netmap(page)
     print('\n=== 护栏：网络差异必须精确等于新增这些脚 ===')
     bad = 0
     for net in sorted(set(before) | set(after)):
@@ -143,7 +141,7 @@ def main():
             print('  🔴 %s 期望新增 %s，实得 %s' % (net, sorted(want), sorted(got))); bad += 1
     print('\n' + ('✅ 差异精确符合预期' if bad == 0 else '🔴 有意外差异'))
     if bad == 0:
-        print('保存:', v2_rows.ex("const ok=await eda.sch_Document.save();return {saved:ok};", timeout=150))
+        print('保存:', eda_cli.save_page(page))
     return 0 if bad == 0 else 1
 
 

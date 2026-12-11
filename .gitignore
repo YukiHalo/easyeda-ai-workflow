@@ -3,6 +3,9 @@
 *.tel
 *.epro
 *.epro2
+*.eprj
+*.eprj2
+*.eprj3
 *.dsn
 *.ses
 codex-live/

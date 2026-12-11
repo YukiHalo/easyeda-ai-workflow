@@ -10,8 +10,7 @@
 
 project.json 字段（都有默认值，见 DEFAULTS；示例见仓库根 project.example.json）：
   name               板名，只用于打印
-  project_uuid       工程 uuid（有则脚本会断言当前工程就是它，防"写到另一块板"）
-  bridge             桥接地址，默认 http://127.0.0.1:49620（坑㊺：别用 localhost）
+  project_uuid       实机调用必填，CLI 以此选择会话，并在执行每一批操作时复核
   pages              [["页名","页uuid"], ...]  —— 几何三查 / 清网名 / 注释 / 审计按此逐页遍历
   netlist_dir        冻结网表目录，相对项目根
   freeze_glob        现役冻结文件的 glob（取排序最后一个）
@@ -28,7 +27,6 @@ import os, io, json
 DEFAULTS = {
     'name': '',
     'project_uuid': None,
-    'bridge': 'http://127.0.0.1:49620',
     'pages': [],
     'netlist_dir': 'netlist',
     'freeze_glob': 'FREEZE-*.enet.txt',
@@ -92,6 +90,6 @@ def pop_project_arg(argv):
 if __name__ == '__main__':
     c = load_project()
     print('project.json =', c['file'])
-    for k in ('name', 'project_uuid', 'bridge', 'netlist_dir', 'freeze_glob', 'freeze_format'):
+    for k in ('name', 'project_uuid', 'netlist_dir', 'freeze_glob', 'freeze_format'):
         print('  %-14s %s' % (k, c[k]))
     print('  pages          %d 页: %s' % (len(c['pages']), ', '.join(n for n, _ in c['pages'])))

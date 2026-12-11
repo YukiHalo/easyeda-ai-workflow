@@ -11,6 +11,7 @@ spec.json: {"page":"<页uuid>","notes":{"C1":"U1 电源脚就近去耦", ...}}
 import json, sys, os, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import eda_cli
 import v2_rows, v2_free_spot as FS
 
 FONT = 6.0
@@ -24,7 +25,7 @@ def main():
     spec = json.load(open(sys.argv[1], encoding='utf-8'))
     page, notes = spec['page'], spec['notes']
     r = v2_rows.ex(FS.JS % page, timeout=300)
-    if not r or 'HTTP' in r:
+    if not r:
         print('读页失败', r); return 1
     boxes = [list(map(float, b[:4])) + [b[4]] for b in r['boxes']]
     occ = [b[:4] for b in boxes]
@@ -58,18 +59,16 @@ def main():
         print('  规划 %-5s (%5d,%5d)  %s' % (des, tx, ty, txt))
 
     payload = json.dumps([[p[2], p[3], p[1]] for p in plans], ensure_ascii=False)
-    js = ("await eda.dmt_EditorControl.openDocument('%s');await new Promise(r=>setTimeout(r,1600));"
+    js = ((eda_cli.open_page_js("'%s'") +
           "const T=%s;const ts=await eda.sch_PrimitiveText.getAll();"
           "const have=new Set(ts.map(t=>t.getState_Content()+'|'+t.getState_X()+'|'+t.getState_Y()));"
           "let n=0;for(const [x,y,s] of T){if(have.has(s+'|'+x+'|'+y))continue;"
           "await eda.sch_PrimitiveText.create(x,y,s,0,'#8896A6',null,6,false,false,false);n++;}"
-          "const ok=await eda.sch_Document.save();return {made:n,saved:ok};" % (page, payload))
+          "const ok=await eda.sch_Document.save();if(ok!==true)throw Error('save failed');return {made:n,saved:ok};") % (page, payload))
     res = v2_rows.ex(js, timeout=240)
-    if isinstance(res, dict) and res.get('HTTP'):
-        time.sleep(6); res = v2_rows.ex(js, timeout=240)
     print('\n落笔:', res)
 
-    chk = v2_rows.ex("const ts=await eda.sch_PrimitiveText.getAll();"
+    chk = v2_rows.ex(eda_cli.page_guard(page) + "const ts=await eda.sch_PrimitiveText.getAll();"
                      "return ts.map(t=>t.getState_Content()+'|'+t.getState_X()+'|'+t.getState_Y());",
                      timeout=200)
     have = set(chk or [])

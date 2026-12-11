@@ -1,5 +1,5 @@
 # 每次推送到 main、每个 Pull Request 都跑：公开自查 + 坑索引是否最新 + 全部离线测试。
-# 不连 EDA、不联网（测试里的桥接都是假的）。本地禁词表不进仓库，所以 CI 里只跑 check_public 的内置规则。
+# 不连 EDA、不联网（测试里的 CLI 使用模拟会话）。本地禁词表不进仓库，所以 CI 里只跑 check_public 的内置规则。
 name: check
 
 on:

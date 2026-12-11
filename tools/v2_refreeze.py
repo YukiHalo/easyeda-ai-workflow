@@ -16,7 +16,7 @@
 """
 import sys, io, os, re, glob, json, hashlib
 sys.path.insert(0, __file__.replace('\\', '/').rsplit('/', 1)[0])
-import v2_rows, v2_geom_audit, bridge
+import v2_rows, v2_geom_audit, eda_cli
 
 from project import load_project
 
@@ -65,17 +65,23 @@ def cur_freeze(cfg=None):
     return f[-1] if f else None
 
 
+def drc_allows_freeze(violations):
+    """Empty list or explicitly classified warnings only. Unknown result shapes block freezing."""
+    return isinstance(violations, list) and all(
+        isinstance(entry, dict) and entry.get('type') == 'warn' for entry in violations)
+
+
 def main():
     P = load_project()
     ok = True
-    bridge.remember_doc()                 # #51：记住用户前台文档，退出时切回
+    eda_cli.remember_doc()                 # #51：记住用户前台文档，退出时切回
     print('=== 1. 几何三查 ===')
     bad = 0
     if not P['pages']:
-        print('  🔴 project.json 的 pages 是空的，几何三查没法做（门禁不能空过）'); bad += 1
+        sys.exit('project.json 的 pages 为空，无法执行冻结门禁')
     for name, uid in P['pages']:
         r = v2_rows.ex(v2_geom_audit.JS % uid, timeout=180)
-        if not r or 'HTTP' in r:
+        if not r:
             print('  🔴', name, '读取失败', r); bad += 1; continue
         n = len(r['badPin']) + len(r['badSym']) + r['namedCount']
         bad += n
@@ -89,7 +95,8 @@ def main():
         ok = False
 
     print('\n=== 2. 网表语义 ===')
-    n = v2_rows.ex("const f=await eda.sch_ManufactureData.getNetlistFile('x','Protel2');return {s:f?await f.text():''};", timeout=150)
+    page = P['pages'][-1][1]
+    n = v2_rows.ex(eda_cli.page_guard(page) + "const f=await eda.sch_ManufactureData.getNetlistFile('x','Protel2');return {s:f?await f.text():''};", timeout=150)
     txt = (n or {}).get('s', '')
     if not txt:
         print('  🔴 网表导不出来 —— 多半是 DRC 有 fatal'); sys.exit(1)
@@ -113,7 +120,8 @@ def main():
     if not fz:
         print('  ⚠️ 找不到冻结文件')
     else:
-        old = io.open(fz, encoding='utf-8', newline='').read()
+        with io.open(fz, encoding='utf-8', newline='') as stream:
+            old = stream.read()
         osha = hashlib.sha256(old.encode('utf-8')).hexdigest()
         print('  冻结文件:', os.path.basename(fz))
         if osha == sha:
@@ -141,8 +149,10 @@ def main():
                 print('      （无 —— 只改了封装/料号，连接关系未变）')
 
     print('\n=== 4. DRC ===')
-    d = v2_rows.ex("return {drc:JSON.stringify(await eda.sch_Drc.check(true,false,true)).slice(0,400)};")
-    print('  ', (d or {}).get('drc'), ' （只要没有 fatal/error 就行；warn 需人工归类）')
+    drc = v2_rows.ex(eda_cli.page_guard(page) + 'return await eda.sch_Drc.check(true,false,true);')
+    if not drc_allows_freeze(drc):
+        ok = False
+    print('  DRC:', json.dumps(drc, ensure_ascii=False))
 
     print('\n' + ('✅ 门禁全过' if ok else '🔴 有门禁未过，先修再冻结'))
     if '--freeze' in sys.argv:
@@ -158,9 +168,10 @@ def main():
         if os.path.abspath(shafn) == os.path.abspath(fn):
             print('🔴 SHA 文件名与冻结文件同名，拒绝写（freeze_format=%r）' % P['freeze_format'])
             sys.exit(1)
-        io.open(fn, 'w', encoding='utf-8', newline='').write(txt)
-        io.open(shafn, 'w', encoding='utf-8', newline='').write(
-            '%s  %s\n' % (sha, os.path.basename(fn)))
+        with io.open(fn, 'w', encoding='utf-8', newline='') as stream:
+            stream.write(txt)
+        with io.open(shafn, 'w', encoding='utf-8', newline='') as stream:
+            stream.write('%s  %s\n' % (sha, os.path.basename(fn)))
         print('\n已写新冻结: %s\nSHA-256 %s' % (os.path.basename(fn), sha))
         print('🔴 记得把这个 SHA 更新到项目里记录冻结基准的地方（进度记录、PCB 交接说明等）')
     else:

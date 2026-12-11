@@ -32,7 +32,7 @@ class MergeRegressionTests(unittest.TestCase):
         cls.old_project = os.environ.get("EDA_PROJECT")
         os.environ["EDA_PROJECT"] = str(cls.project_file)
         sys.path.insert(0, str(TOOLS))
-        for name in ("project", "bridge", "v2_rows", "v2_geom_audit", "v2_refreeze",
+        for name in ("project", "eda_cli", "v2_rows", "v2_geom_audit", "v2_refreeze",
                      "v2_add_parts", "v2_swap_part", "v2_wire_pins"):
             sys.modules.pop(name, None)
         cls.project = importlib.import_module("project")
@@ -72,16 +72,18 @@ class MergeRegressionTests(unittest.TestCase):
 
         def fake_ex(code, timeout=0):
             calls.append(code)
+            if code == self.swap.eda_cli.open_page_js(json.dumps("page-test")) + "return true;":
+                return True
             if code == self.swap.JS_DEL % {"page": "page-test", "des": json.dumps("U2")}:
                 return deleted
-            self.fail("unexpected bridge wrapper call in offline test")
+            self.fail("unexpected execution in offline test")
 
         # run() 会打印 ✅；不加 -X utf8 时 Windows 管道是 GBK，直接打到 stdout 会 UnicodeEncodeError，所以这里收进内存
         with mock.patch.object(self.swap, "netmap", side_effect=[before, after]), \
              mock.patch.object(self.swap.v2_rows, "ex", side_effect=fake_ex), \
              contextlib.redirect_stdout(io.StringIO()):
             self.assertTrue(self.swap.run({"page": "page-test", "swaps": [{"des": "U2", "lcsc": None}]}))
-        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(calls), 2)
 
     def test_stub_and_flag_rotation_merge_is_consistent_across_three_tools(self):
         modules = (self.add, self.swap, self.wire)

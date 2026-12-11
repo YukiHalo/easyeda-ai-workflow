@@ -16,7 +16,7 @@
 """
 import sys, json
 sys.path.insert(0, __file__.replace('\\', '/').rsplit('/', 1)[0])
-import v2_rows, bridge
+import v2_rows, eda_cli
 
 from project import load_project
 
@@ -31,7 +31,7 @@ def __getattr__(name):                   # 兼容旧写法 v2_geom_audit.PAGES�
         return pages()
     raise AttributeError('module %r has no attribute %r' % (__name__, name))
 
-JS = '''await eda.dmt_EditorControl.openDocument('%s');await new Promise(r=>setTimeout(r,1400));
+JS = eda_cli.open_page_js("'%s'") + '''
 const all=await eda.sch_PrimitiveComponent.getAll();
 const parts=all.filter(c=>c.getState_ComponentType()==='part');
 const syms=all.filter(c=>['netflag','netport'].includes(c.getState_ComponentType()));
@@ -59,10 +59,10 @@ if __name__ == '__main__':
                                      else 'project.json 的 pages 是空的'))
         sys.exit(1)
     bad = 0
-    bridge.remember_doc()                 # #51：记住用户前台文档，退出时切回
+    eda_cli.remember_doc()                 # #51：记住用户前台文档，退出时切回
     for name, uid in todo:
         r = v2_rows.ex(JS % uid, timeout=180)
-        if not r or 'HTTP' in r:
+        if not r:
             print('🔴', name, '读取失败', r); bad += 1; continue
         n = len(r['badPin']) + len(r['badSym']) + r['namedCount']
         bad += n

@@ -17,9 +17,10 @@ spec.json: {"page":"<页uuid>",
 import json, sys, os, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import eda_cli
 import v2_rows, v2_refreeze
 
-JS = '''await eda.dmt_EditorControl.openDocument('%(page)s');await new Promise(r=>setTimeout(r,1700));
+JS = eda_cli.open_page_js("'%(page)s'") + '''
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const JOBS=%(jobs)s, POWER=new Set(%(power)s), STUB=%(stub)s;
 const all=await eda.sch_PrimitiveComponent.getAll();
@@ -93,8 +94,9 @@ def flag_rot(spec):
             r[side][k] = int(v)
     return r
 
-def netmap():
-    n = v2_rows.ex("const f=await eda.sch_ManufactureData.getNetlistFile('x','Protel2');"
+def netmap(page=None):
+    guard = eda_cli.page_guard(page) if page else ''
+    n = v2_rows.ex(guard + "const f=await eda.sch_ManufactureData.getNetlistFile('x','Protel2');"
                    "return {s:f?await f.text():''};", timeout=150)
     s = (n or {}).get('s', '')
     if not s:
@@ -105,9 +107,8 @@ def netmap():
 def main():
     spec = json.load(open(sys.argv[1], encoding='utf-8'))
     page, jobs = spec['page'], spec['wires']
-    v2_rows.ex("await eda.dmt_EditorControl.openDocument('%s');"
-               "await new Promise(r=>setTimeout(r,1600));return {ok:1};" % page, timeout=200)
-    before = netmap()
+    v2_rows.ex(eda_cli.open_page_js(json.dumps(page)) + 'return true;', timeout=200)
+    before = netmap(page)
     expect = {}
     for j in jobs:
         expect.setdefault(j['net'], set()).add('%s-%s' % (j['des'], j['pin']))
@@ -119,16 +120,13 @@ def main():
         js = JS % dict(page=page, jobs=json.dumps(chunk), power=json.dumps(POWER),
                        stub=int(spec.get('stub') or 10), rot=json.dumps(flag_rot(spec)))
         r = v2_rows.ex(js, timeout=260)
-        if isinstance(r, dict) and r.get('HTTP'):
-            print('  ⚠️ 批 %d HTTP %s —— 等 8s 后只回读，不盲目重跑（画线不幂等）' % (i // CH, r['HTTP']))
-            time.sleep(8); r = {'out': [], 'err': [['batch%d' % (i // CH), 'HTTP 超时，见回读']]}
         for o in (r.get('out') or []):
             print('  ✅ %-8s %-10s → %-10s (%s) %s' % tuple(o))
         for e in (r.get('err') or []):
             print('  🔴 %-10s %s' % tuple(e))
 
     time.sleep(2)
-    after = netmap()
+    after = netmap(page)
     print('\n=== 护栏：网络差异必须精确等于新增这些脚 ===')
     bad = 0
     for net in sorted(set(before) | set(after)):
@@ -146,7 +144,7 @@ def main():
             print('  🔴 %-12s 期望新增 %s，实得 %s' % (net, sorted(want), sorted(got))); bad += 1
     print('\n' + ('✅ 差异精确符合预期' if bad == 0 else '🔴 有意外差异'))
     if bad == 0:
-        print('保存:', v2_rows.ex("const ok=await eda.sch_Document.save();return {saved:ok};", timeout=150))
+        print('保存:', eda_cli.save_page(page))
     return 0 if bad == 0 else 1
 
 

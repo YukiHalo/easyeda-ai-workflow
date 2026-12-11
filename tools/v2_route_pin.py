@@ -16,6 +16,7 @@ spec.json: {"page":"<页uuid>",
 import json, sys, os, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import eda_cli
 import v2_rows, v2_refreeze
 
 EPS = 0.6
@@ -35,7 +36,7 @@ def seg_hit(s1, s2):
     return rect_hit(seg_rect(s1), seg_rect(s2))
 
 
-READ = '''await eda.dmt_EditorControl.openDocument('%s');await new Promise(r=>setTimeout(r,1700));
+READ = eda_cli.open_page_js("'%s'") + '''
 const ws=await eda.sch_PrimitiveWire.getAll();const segs=[];
 for(const w of ws){const L=w.getState_Line();
   for(let i=0;i+3<L.length;i+=4)segs.push([L[i],L[i+1],L[i+2],L[i+3]]);}
@@ -54,7 +55,7 @@ for(const c of all.filter(c=>c.getState_ComponentType()==='part')){
       Math.min(...xs),Math.min(...ys),Math.max(...xs),Math.max(...ys)];}
 return {segs,syms,pins,boxes};'''
 
-MAKE = '''await eda.dmt_EditorControl.openDocument('%(page)s');await new Promise(r=>setTimeout(r,1500));
+MAKE = eda_cli.open_page_js("'%(page)s'") + '''
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));const J=%(job)s;
 const all=await eda.sch_PrimitiveComponent.getAll();
 const c=all.find(q=>q.getState_Designator&&q.getState_Designator()===J.des);
@@ -117,8 +118,9 @@ def plan(px, py, x0, y0, x1, y1, segs, symboxes, partboxes):
     return None
 
 
-def netmap():
-    n = v2_rows.ex("const f=await eda.sch_ManufactureData.getNetlistFile('x','Protel2');"
+def netmap(page=None):
+    guard = eda_cli.page_guard(page) if page else ''
+    n = v2_rows.ex(guard + "const f=await eda.sch_ManufactureData.getNetlistFile('x','Protel2');"
                    "return {s:f?await f.text():''};", timeout=200)
     s = (n or {}).get('s', '')
     if not s:
@@ -130,7 +132,7 @@ def main():
     spec = json.load(open(sys.argv[1], encoding='utf-8'))
     page, routes = spec['page'], spec['routes']
     info = v2_rows.ex(READ % page, timeout=300)
-    if not info or 'HTTP' in info:
+    if not info:
         print('读页失败', info); return 1
     segs = [list(map(float, s)) for s in info['segs']]
     symboxes = [sym_box(*s) for s in info['syms']]
@@ -155,7 +157,7 @@ def main():
         print('  规划 %-7s %-8s → %-8s 段数%d 端口(%.0f,%.0f) rot%d'
               % (key, pname, r['net'], len(ss), port[0], port[1], rot))
 
-    before = netmap()
+    before = netmap(page)
     expect = {}
     for pl in plans:
         expect.setdefault(pl['net'], set()).add('%s-%s' % (pl['des'], pl['pin']))
@@ -163,14 +165,12 @@ def main():
     print('\n落笔:')
     for pl in plans:
         rr = v2_rows.ex(MAKE % dict(page=page, job=json.dumps(pl)), timeout=240)
-        if isinstance(rr, dict) and rr.get('HTTP'):
-            print('  ⚠️ %s-%s HTTP 超时，只回读' % (pl['des'], pl['pin'])); time.sleep(8); continue
         if not rr or rr.get('ABORT'):
             print('  🔴 %s-%s %s' % (pl['des'], pl['pin'], json.dumps(rr, ensure_ascii=False)[:200])); continue
         print('  ✅ %s-%s %s' % (pl['des'], pl['pin'], '清了NC' if rr['clearedNC'] else ''))
 
     time.sleep(2)
-    after = netmap()
+    after = netmap(page)
     print('\n=== 护栏 ===')
     bad = 0
     for net in sorted(set(before) | set(after)):
@@ -188,7 +188,7 @@ def main():
             print('  🔴 %-10s 期望 %s 实得 %s' % (net, sorted(want), sorted(got))); bad += 1
     print('\n' + ('✅ 差异精确符合预期' if bad == 0 else '🔴 有意外差异'))
     if bad == 0:
-        print('保存:', v2_rows.ex("const ok=await eda.sch_Document.save();return {saved:ok};", timeout=180))
+        print('保存:', eda_cli.save_page(page))
     return 0 if bad == 0 else 1
 
 

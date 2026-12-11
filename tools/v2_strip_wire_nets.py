@@ -14,13 +14,15 @@
 """
 import sys, json, re, time
 sys.path.insert(0, __file__.replace('\\', '/').rsplit('/', 1)[0])
+import eda_cli
 import v2_rows
 
 from project import load_project
 
 
-def netmap():
-    n = v2_rows.ex("const f=await eda.sch_ManufactureData.getNetlistFile('x','Protel2');return {s:f?await f.text():''};")
+def netmap(page=None):
+    guard = eda_cli.page_guard(page) if page else ''
+    n = v2_rows.ex(guard + "const f=await eda.sch_ManufactureData.getNetlistFile('x','Protel2');return {s:f?await f.text():''};")
     s = (n or {}).get('s', '').replace('\r', '')
     d = {}
     for nm, b in re.findall(r'\(\n([^\n]+)\n((?:[^()]*\n)*?)\)', s[s.rfind(']') + 1:]):
@@ -28,7 +30,7 @@ def netmap():
     return d
 
 
-PHASE_A = '''await eda.dmt_EditorControl.openDocument('%(uid)s');await new Promise(r=>setTimeout(r,1300));
+PHASE_A = eda_cli.open_page_js("'%(uid)s'") + '''
 const ws=await eda.sch_PrimitiveWire.getAll();
 const todo=ws.filter(w=>{const n=w.getState_Net();return n&&n.length&&w.getState_Line().length===4;}).slice(0,%(n)d);
 let done=0;const err=[];
@@ -37,7 +39,7 @@ await new Promise(r=>setTimeout(r,600));
 const rest=(await eda.sch_PrimitiveWire.getAll()).filter(w=>{const n=w.getState_Net();return n&&n.length;});
 return {done,left2:rest.filter(w=>w.getState_Line().length===4).length,leftPoly:rest.filter(w=>w.getState_Line().length>4).length,err:err.slice(0,2)};'''
 
-PHASE_B = '''await eda.dmt_EditorControl.openDocument('%(uid)s');await new Promise(r=>setTimeout(r,1300));
+PHASE_B = eda_cli.open_page_js("'%(uid)s'") + '''
 const ws=await eda.sch_PrimitiveWire.getAll();
 const todo=ws.filter(w=>{const n=w.getState_Net();return n&&n.length&&w.getState_Line().length>4;}).slice(0,%(n)d);
 const segs=[],ids=[];
@@ -56,8 +58,6 @@ def loop(page_uid, js, n, label, rounds=15):
     for _ in range(rounds):
         t = time.time()
         r = v2_rows.ex(js % dict(uid=page_uid, n=n), timeout=180)
-        if isinstance(r, dict) and r.get('HTTP'):
-            print('    HTTP %s -> 等 6s 幂等重跑' % r['HTTP']); time.sleep(6); continue
         moved = r.get('done', 0) or r.get('polyRemoved', 0)
         print('    %s 本轮 %-3d  剩带名 %s%s' % (label, moved,
               r.get('leftNamed', '%s直/%s折' % (r.get('left2'), r.get('leftPoly'))),
@@ -71,17 +71,21 @@ if __name__ == '__main__':
     PAGES = load_project()['pages']        # 来自项目根 project.json，不写死
     if not PAGES:
         print('🔴 project.json 的 pages 是空的：不知道要清哪几页'); sys.exit(1)
-    before = netmap()
+    page = PAGES[0][1]
+    v2_rows.ex(eda_cli.open_page_js(json.dumps(page)) + "return true;")
+    before = netmap(page)
     print('改前 网数', len(before))
     for name, uid in PAGES:
         print('  %s' % name)
         loop(uid, PHASE_A, 40, 'A 两点线')
         loop(uid, PHASE_B, 12, 'B 折线重建')
-    after = netmap()
+    v2_rows.ex(eda_cli.open_page_js(json.dumps(page)) + "return true;")
+    after = netmap(page)
     diff = [(k, before.get(k), after.get(k)) for k in set(before) | set(after) if before.get(k) != after.get(k)]
     if diff:
         print('🔴 网表比对 FAIL，未保存:', diff[:10]); sys.exit(1)
     print('✅ 网表零差异，连通性未变')
     for name, uid in PAGES:
-        s = v2_rows.ex("await eda.dmt_EditorControl.openDocument('%s');await new Promise(r=>setTimeout(r,1200));return {saved:await eda.sch_Document.save()};" % uid)
+        v2_rows.ex(eda_cli.open_page_js(json.dumps(uid)) + "return true;")
+        s = eda_cli.save_page(uid)
         print('  保存', name, s)

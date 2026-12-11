@@ -72,7 +72,7 @@ def load_page(i,uuid):
     rec=read_json(f'page-p{i}.json','先跑 codex_independent_audit.py pages（按 project.json 的 pages 逐页拉）')
     resp=rec.get('response')
     if not isinstance(resp,dict) or not resp.get('success') or not isinstance(resp.get('result'),dict):
-        why=rec.get('http_error') or rec.get('url_error') or (resp.get('error') if isinstance(resp,dict) else None)
+        why=rec.get('cli_error') or rec.get('http_error') or rec.get('url_error') or (resp.get('error') if isinstance(resp,dict) else None)
         fail(f'page-p{i}.json 是一次失败的拉取（{why}）：重跑 codex_independent_audit.py pages')
     data=resp['result']
     got=(data.get('document') or {}).get('uuid')

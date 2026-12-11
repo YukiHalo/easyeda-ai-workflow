@@ -15,13 +15,13 @@ from unittest import mock
 TOOLS = Path(__file__).resolve().parent
 MODULES = ('v2_rows', 'v2_refreeze', 'v2_notes_dump', 'v2_geom_audit', 'v2_add_parts', 'v2_swap_part',
            'v2_wire_pins', 'v2_route_pin', 'v2_strip_wire_nets', 'v2_free_spot', 'v2_add_note', 'v2_notes',
-           'v2_notes_place', 'pcb_geom', 'project', 'bridge', 'safe_rename', 'pcb_route_batch',
-           'patch_easyeda_skill', 'manual_index', 'check_public', 'install_hooks')
+           'v2_notes_place', 'pcb_geom', 'project', 'eda_cli', 'safe_rename', 'pcb_route_batch',
+           'manual_index', 'check_public', 'install_hooks')
 
 
 class ImportCleanTest(unittest.TestCase):
     def test_modules_import_silently_without_project(self):
-        env = {k: v for k, v in os.environ.items() if k not in ('EDA_PROJECT', 'EDA_BRIDGE')}
+        env = {k: v for k, v in os.environ.items() if k not in ('EDA_PROJECT', 'EDA_SESSION', 'EDA_CLI')}
         code = ('import sys; sys.dont_write_bytecode = True; sys.path.insert(0, %r); import %s'
                 % (str(TOOLS), ', '.join(MODULES)))
         with tempfile.TemporaryDirectory() as d:

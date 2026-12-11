@@ -14,9 +14,10 @@ swap.json: {"page":"<页uuid>",
 """
 import json, sys, io, time, re
 sys.path.insert(0, __file__.replace('\\', '/').rsplit('/', 1)[0])
+import eda_cli
 import v2_rows
 
-JS_DEL = '''await eda.dmt_EditorControl.openDocument('%(page)s');await new Promise(r=>setTimeout(r,1300));
+JS_DEL = eda_cli.open_page_js("'%(page)s'") + '''
 const DES=%(des)s;const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const all=await eda.sch_PrimitiveComponent.getAll();
 const c=all.find(x=>x.getState_Designator&&x.getState_Designator()===DES);
@@ -39,7 +40,7 @@ await eda.sch_PrimitiveComponent.delete([c.getState_PrimitiveId()]);
 await sleep(900);
 return {pos,oldPins:ps.length,killedWires:killW.length,killedSyms:killS.length,killedNets};'''
 
-JS_ADD = '''await eda.dmt_EditorControl.openDocument('%(page)s');await new Promise(r=>setTimeout(r,1200));
+JS_ADD = eda_cli.open_page_js("'%(page)s'") + '''
 const LIB='0819f05c4eef4c71ace90d822a990e87';const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const DES=%(des)s,LCSC=%(lcsc)s,NETS=%(nets)s,POS=%(pos)s,VAL=%(value)s,POWER=new Set(%(power)s),STUB=%(stub)s;
 const a=await eda.lib_Device.getByLcscIds([LCSC]);const d=Array.isArray(a)?a[0]:a;
@@ -100,7 +101,7 @@ def flag_rot(spec):
             r[side][k] = int(v)
     return r
 
-def netmap():
+def netmap(page=None):
     """导网表并解析成 {网名: [成员]}。
 
     🔴 解析一律走 v2_refreeze.parse()（逐行线性扫描）。
@@ -108,7 +109,8 @@ def netmap():
     网表长到一百多 KB 后灾难性回溯，跑十分钟不出结果、看起来像桥接卡死。
     """
     import v2_refreeze
-    n = v2_rows.ex("const f=await eda.sch_ManufactureData.getNetlistFile('x','Protel2');"
+    guard = eda_cli.page_guard(page) if page else ''
+    n = v2_rows.ex(guard + "const f=await eda.sch_ManufactureData.getNetlistFile('x','Protel2');"
                    "return {s:f?await f.text():''};", timeout=150)
     s = (n or {}).get('s', '')
     if not s:
@@ -119,13 +121,12 @@ def netmap():
 def run(spec):
     page = spec['page']
     power = json.dumps(sorted(v2_rows.power_nets()))   # 电源网只认 project.json 的 power_nets
-    before = netmap()
+    v2_rows.ex(eda_cli.open_page_js(json.dumps(page)) + "return true;")
+    before = netmap(page)
     touched = set()
     for sw in spec['swaps']:
         des = sw['des']
         r = v2_rows.ex(JS_DEL % dict(page=page, des=json.dumps(des)), timeout=180)
-        if isinstance(r, dict) and r.get('HTTP'):
-            time.sleep(6); r = v2_rows.ex(JS_DEL % dict(page=page, des=json.dumps(des)), timeout=180)
         if not r or r.get('ABORT'):
             print('🔴 删除失败', des, r); return False
         print('  删 %-5s 线%d 符号%d 原网 %s @(%s,%s)' % (des, r['killedWires'], r['killedSyms'],
@@ -146,8 +147,6 @@ def run(spec):
                                      value=json.dumps(sw.get('value')), power=power,
                                      stub=int(spec.get('stub') or 10),
                                      rot=json.dumps(flag_rot(spec))), timeout=180)
-        if isinstance(a, dict) and a.get('HTTP'):
-            time.sleep(6); print('    HTTP 500，请手工复核'); return False
         if not a or a.get('ABORT') or a.get('err'):
             print('🔴 放件失败', des, a); return False
         print('    换 %-5s %s  引脚%s  接线%s  未接%s' % (des, sw['lcsc'],
@@ -155,7 +154,7 @@ def run(spec):
         if sw.get('value') and a.get('libValue') and sw['value'] != a['libValue']:
             print('    ⚠️ Value 用了 spec 的 %r，库里的标准写法是 %r：DRC 会报器件标准化告警（手册 #56），'
                   '要保留这个写法就按 #56 加 Display Value' % (sw['value'], a['libValue']))
-    after = netmap()
+    after = netmap(page)
     diff = {k: (before.get(k), after.get(k)) for k in set(before) | set(after) if before.get(k) != after.get(k)}
     stray = {k: v for k, v in diff.items() if k not in touched}
     print('\n受影响网(预期):', sorted(touched & set(diff)))
@@ -170,5 +169,5 @@ if __name__ == '__main__':
     ok = run(json.load(io.open(sys.argv[1], encoding='utf-8')))
     if ok:
         for uid in {json.load(io.open(sys.argv[1], encoding='utf-8'))['page']}:
-            print('保存:', v2_rows.ex("return {saved:await eda.sch_Document.save()};"))
+            print('保存:', eda_cli.save_page(uid))
     sys.exit(0 if ok else 1)
