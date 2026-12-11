@@ -8,9 +8,9 @@
 import json, io, sys, os
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from project import load_project
-import v2_rows, bridge
+import v2_rows, eda_cli
 
-JS_PARTS = '''await eda.dmt_EditorControl.openDocument('%s');await new Promise(r=>setTimeout(r,1500));
+JS_PARTS = eda_cli.open_page_js("'%s'") + '''
 const all=await eda.sch_PrimitiveComponent.getAll();
 const out=[];
 for(const c of all){
@@ -36,14 +36,14 @@ def main():
     out = os.path.join(P['root'], 'geom.json')     # 写到项目根，不写进工具目录
     if not P['pages']:
         print('🔴 project.json 的 pages 是空的：不知道要抓哪几页'); sys.exit(1)
-    bridge.remember_doc()                 # #51：记住用户前台文档，退出时切回
+    eda_cli.remember_doc()                 # #51：记住用户前台文档，退出时切回
     data = {}
     for name, uid in P['pages']:
         p = v2_rows.ex(JS_PARTS % uid, timeout=240)
-        if not p or (isinstance(p, dict) and 'HTTP' in p):
+        if not p:
             print('FAIL parts', name, p); sys.exit(1)
-        w = v2_rows.ex(JS_WIRES, timeout=180)
-        if not w or 'HTTP' in w:
+        w = v2_rows.ex(eda_cli.page_guard(uid) + JS_WIRES, timeout=180)
+        if not w:
             print('FAIL wires', name, w); sys.exit(1)
         data[name] = {'uuid': uid, 'parts': p, 'wires': w['w'], 'texts': w['t']}
         print('%-14s 件%3d 线%3d 已有文本%d' % (name, len(p), len(w['w']), len(w['t'])))

@@ -35,15 +35,21 @@ class FakeTransport:
     def __init__(self, replies):
         self.replies, self.calls = list(replies), []
 
-    def request(self, method, endpoint, payload):
-        self.calls.append((method, endpoint, payload))
+    def doctor(self):
+        return self.reply('doctor')
+
+    def invoke(self, code, timeout):
+        return self.reply(code)
+
+    def reply(self, command):
+        self.calls.append(command)
         result = self.replies.pop(0)
         if isinstance(result, BaseException):
             raise result
-        return result
+        return result['result'] if isinstance(result, dict) and 'result' in result else result
 
 
-HEALTH = {'service': 'easyeda-bridge', 'edaConnected': True, 'edaWindowCount': 1}
+HEALTH = {'connected': True, 'versionMatch': True, 'resultChannel': True}
 
 
 class RoutingTests(unittest.TestCase):
@@ -69,8 +75,8 @@ class RoutingTests(unittest.TestCase):
         args = argparse.Namespace(project=str(self.project), pcb_uuid='pcb-test', owner='unit-test',
              baseline=str(self.root/'base.json'), frozen_netlist=str(self.root/'nets.json'),
              plan=str(self.root/'plan.json'), evidence=str(self.out), batch_size=batch_size,
-             bridge='http://127.0.0.1:49620', lock_file=str(self.lock))
-        with mock.patch('urllib.request.urlopen', side_effect=AssertionError('Dry run made network call')):
+             lock_file=str(self.lock))
+        with mock.patch.object(route.eda_cli, '_run', side_effect=AssertionError('Dry run made network call')):
             result = route.compile_plan(args)
         return result
 
@@ -87,7 +93,7 @@ class RoutingTests(unittest.TestCase):
         return ops, created, after
 
     def run_batch(self, transport):
-        return route.live_step(self.out, 'unit-test', 'http://127.0.0.1:49620', apply_one=0, transport=transport)
+        return route.live_step(self.out, 'unit-test', 'test-session', apply_one=0, transport=transport)
 
     def test_dry_run_zero_network_and_mixed_total_batch_size(self):
         result = self.compile(plan_fixture(21, 22))
@@ -228,8 +234,8 @@ const fs=require('fs');const inputs=JSON.parse(fs.readFileSync(0,'utf8'));
         result = self.run_batch(transport)
         self.assertEqual(result['created'], 2)
         self.assertEqual(len(transport.calls), 3)
-        self.assertIn('.create(', transport.calls[1][2]['code'])
-        self.assertNotIn('.create(', transport.calls[2][2]['code'])
+        self.assertIn('.create(', transport.calls[1])
+        self.assertNotIn('.create(', transport.calls[2])
         before = (self.out/'live/apply-000/created.json').read_bytes()
         with self.assertRaises(route.RouteError): self.run_batch(transport)
         self.assertEqual(len(transport.calls), 3)
@@ -244,9 +250,9 @@ const fs=require('fs');const inputs=JSON.parse(fs.readFileSync(0,'utf8'));
         second = dict(op['params'], primitiveId='new-20', primitiveLock=False, primitiveType='Line')
         final = copy.deepcopy(after); final['lines'].append(second)
         transport = FakeTransport([HEALTH, {'result': [second]}, {'result': {'snapshot': final, 'netlist': self.nets}}])
-        result = route.live_step(self.out, 'unit-test', 'http://127.0.0.1:49620', apply_one=1, transport=transport)
+        result = route.live_step(self.out, 'unit-test', 'test-session', apply_one=1, transport=transport)
         self.assertEqual(result['remaining_batches'], 0)
-        code = transport.calls[1][2]['code']
+        code = transport.calls[1]
         self.assertIn('new-19', code)
         self.assertNotIn('__EXPECTED_FROM_PREVIOUS_VERIFIED_READBACK__', code)
 
@@ -260,14 +266,14 @@ const fs=require('fs');const inputs=JSON.parse(fs.readFileSync(0,'utf8'));
         (self.out/'manifest.json').write_text(json.dumps(m), encoding='utf-8')
         with self.assertRaises(route.RouteError): self.run_batch(FakeTransport([]))
 
-    def test_import_zero_stdout_and_no_http_retry(self):
+    def test_import_zero_stdout_and_no_transport_retry(self):
         imported = subprocess.run([sys.executable, '-c', 'import pcb_route_batch'], cwd=Path(route.__file__).parent,
                                   text=True, capture_output=True, check=True)
         self.assertEqual(imported.stdout, '')
         self.assertEqual(imported.stderr, '')
-        with mock.patch('urllib.request.urlopen', side_effect=TimeoutError('wire timeout')) as call:
+        with mock.patch.object(route.eda_cli, '_run', side_effect=TimeoutError('wire timeout')) as call:
             with self.assertRaises(TimeoutError):
-                route.HttpTransport('http://127.0.0.1:49620').request('POST', '/execute', {'code': 'return true;'})
+                route.eda_cli.Session('project-test', 'test-session').invoke('return true;')
             self.assertEqual(call.call_count, 1)
 
     def test_timeout_never_retries_or_replays(self):
@@ -280,15 +286,16 @@ const fs=require('fs');const inputs=JSON.parse(fs.readFileSync(0,'utf8'));
         with self.assertRaises(route.RouteError): self.run_batch(transport)
         self.assertEqual(len(transport.calls), 2)
 
-    def test_partial_bridge_error_retains_raw_response_and_blocks(self):
+    def test_partial_cli_error_retains_raw_response_and_blocks(self):
         self.compile()
-        transport = FakeTransport([HEALTH, {'success': False, 'error': 'mock partial failure'}])
-        with self.assertRaises(route.RouteError): self.run_batch(transport)
-        raw = route.read_json(self.out/'live/apply-000/002-response.json')
-        self.assertEqual(raw['error'], 'mock partial failure')
+        error = route.eda_cli.CliError('mock partial failure', {'error': 'detail'})
+        transport = FakeTransport([HEALTH, error])
+        with self.assertRaises(route.eda_cli.CliError): self.run_batch(transport)
+        raw = route.read_json(self.out/'live/apply-000/002-error.json')
+        self.assertEqual(raw['detail'], {'error': 'detail'})
         self.assertTrue((self.out/'BLOCKED.json').exists())
 
-    def test_other_owner_or_stale_lock_rejected_without_bridge_call(self):
+    def test_other_owner_or_stale_lock_rejected_without_cli_call(self):
         self.compile()
         transport = FakeTransport([])
         for owner, heartbeat in [('someone-else', route.now()), ('unit-test', '2000-01-01T00:00:00+00:00')]:
@@ -311,26 +318,26 @@ const fs=require('fs');const inputs=JSON.parse(fs.readFileSync(0,'utf8'));
         self.compile()
         (self.out/'live/apply-000').mkdir()
         with self.assertRaises(route.RouteError):
-            route.live_step(self.out, 'unit-test', 'http://127.0.0.1:49620', checkpoint=True, transport=FakeTransport([]))
+            route.live_step(self.out, 'unit-test', 'test-session', checkpoint=True, transport=FakeTransport([]))
 
     def test_checkpoint_saves_then_reads_then_drc_without_reopen(self):
         self.compile()
         transport = FakeTransport([HEALTH, {'result': True}, {'result': {'snapshot': self.base, 'netlist': self.nets}}, {'result': []}])
-        result = route.live_step(self.out, 'unit-test', 'http://127.0.0.1:49620', checkpoint=True, transport=transport)
+        result = route.live_step(self.out, 'unit-test', 'test-session', checkpoint=True, transport=transport)
         self.assertTrue(result['drc_is_clean'])
         self.assertEqual(len(transport.calls), 4)
-        self.assertIn('pcb_Document.save', transport.calls[1][2]['code'])
-        self.assertIn('const snapshot=', transport.calls[2][2]['code'])
-        self.assertIn('pcb_Drc.check', transport.calls[3][2]['code'])
+        self.assertIn('pcb_Document.save', transport.calls[1])
+        self.assertIn('const snapshot=', transport.calls[2])
+        self.assertIn('pcb_Drc.check', transport.calls[3])
         self.assertFalse(any('openDocument' in str(c) or 'closeDocument' in str(c) for c in transport.calls))
         with self.assertRaises(FileExistsError):
-            route.live_step(self.out, 'unit-test', 'http://127.0.0.1:49620', checkpoint=True, transport=transport)
+            route.live_step(self.out, 'unit-test', 'test-session', checkpoint=True, transport=transport)
 
     def test_false_drc_is_not_clean(self):
         self.compile()
         transport = FakeTransport([HEALTH, {'result': True}, {'result': {'snapshot': self.base, 'netlist': self.nets}}, {'result': False}])
         with self.assertRaises(route.RouteError):
-            route.live_step(self.out, 'unit-test', 'http://127.0.0.1:49620', checkpoint=True, transport=transport)
+            route.live_step(self.out, 'unit-test', 'test-session', checkpoint=True, transport=transport)
         self.assertTrue((self.out/'BLOCKED.json').exists())
 
     @unittest.skipUnless(shutil.which('node'), 'Node unavailable: JS semantics test skipped')

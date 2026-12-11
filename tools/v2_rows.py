@@ -6,13 +6,13 @@ rows.json: {"page":"<页uuid>","lib":"<libraryUuid>","skipWire":["R1"],
 规矩: 🔴 导线一律**不传网名**(传了 EDA 会把名字画在线上,和符号的名字重复,图面文字翻倍;已验证的旧板上百根线全不带网名)
       🔴 短桩端点必须落 5 网格(坑⑯ 符号会吸附到 5 网格,端点不在格上就和符号错开 1~2 单位 → 静默断路)
       🔴 旋转后要 sleep 1600ms 再回读引脚(坑⑨ 慢一拍,500ms 会拿到旋转前坐标 → 线画在空处)
-      活动页断言 / 坐标 5 倍数且在可用区 / 按位号幂等 / 每次 /execute ≤6 行(30s 硬超时) /
-      HTTP 500 = 桥接超时但 EDA 仍在执行 → 等 6s 按位号幂等重跑 / 校验 = 网表与 DRC 分两次调用
+      活动页断言 / 坐标 5 倍数且在可用区 / 按位号幂等 / 每次 invoke ≤6 行 /
+      CLI 超时即停止，独立回读再决定剩余操作 / 校验 = 网表与 DRC 分两次调用
 电源网(用 Power 标志而不是网络端口的网)只来自 project.json 的 power_nets;没有 project.json 时用 tools/project.py 的默认表。
 """
 import json, sys, io, os, time, re
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from bridge import ex                    # 桥接层：127.0.0.1、保存错误正文（坑㊺ ㊾）
+from eda_cli import ex
 from project import DEFAULTS, load_project
 
 CHUNK = 6
@@ -87,10 +87,6 @@ def run(spec):
                          power=power, skipw=json.dumps(spec.get('skipWire', [])))
         t = time.time()
         r = ex(code)
-        if isinstance(r, dict) and r.get('HTTP'):
-            print(f'  块{i // CHUNK + 1}: HTTP {r["HTTP"]} -> 桥接超时, 等 6s 后按位号幂等重跑')
-            time.sleep(6)
-            r = ex(code)
         summary = {k: v for k, v in (r or {}).items() if k != 'chips'}
         print(f'  块{i // CHUNK + 1}: {json.dumps(summary, ensure_ascii=False)} ({time.time() - t:.1f}s)')
         if not r or r.get('ABORT') or r.get('err'):
@@ -100,14 +96,19 @@ def run(spec):
     return ok, allchips
 
 
-def verify():
-    n = ex("const f=await eda.sch_ManufactureData.getNetlistFile('x','Protel2');if(!f)return {nets:'undefined'};"
-           "const s=await f.text();const i=s.lastIndexOf(']');return {nets:s.slice(i+1).replace(/\\r/g,'').trim()};")
-    d = ex("return {drc:JSON.stringify(await eda.sch_Drc.check(true,false,true)).slice(0,400)};")
-    nets = {}
-    for name, body in re.findall(r'\(\n([^\n]+)\n((?:[^()]*\n)*?)\)', (n or {}).get('nets', '') or ''):
-        nets[name.strip()] = [l.split()[0] for l in body.strip().split('\n') if l.strip()]
-    return nets, (d or {}).get('drc')
+def verify(page=None):
+    from eda_cli import page_guard
+    from v2_refreeze import parse, drc_allows_freeze
+    guard = page_guard(page) if page else ''
+    text = ex(guard + "const f=await eda.sch_ManufactureData.getNetlistFile('x','Protel2');"
+              "if(!f)throw Error('netlist export failed');return await f.text();")
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError('网表为空')
+    _, nets = parse(text)
+    drc = ex(guard + "return await eda.sch_Drc.check(true,false,true);")
+    if not drc_allows_freeze(drc):
+        raise ValueError('DRC 未通过：' + json.dumps(drc, ensure_ascii=False))
+    return nets, drc
 
 
 if __name__ == '__main__':
@@ -120,7 +121,7 @@ if __name__ == '__main__':
     if not ok:
         sys.exit(1)
     if '--no-verify' not in sys.argv:
-        nets, drc = verify()
+        nets, drc = verify(spec['page'])
         print('[drc]', drc)
         want = {}
         for r in spec['rows']:

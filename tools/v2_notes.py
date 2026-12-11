@@ -5,8 +5,8 @@
    项目根由 project.json 定位；plan.json（v2_notes_place.py 生成）也在项目根。导入本模块不读文件，main() 里才读。
 
 规矩（都是踩出来的）：
-  · 按内容幂等 —— HTTP 500 只是桥接超时，EDA 那边照跑完，重跑必须不重复
-  · 每次 /execute 一小批 —— 30s 硬超时
+  · 按内容幂等；调用超时后停止并核对已落笔的文本
+  · 每次 invoke 一小批
   · 文本图元不进网表 —— 冻结 SHA 不会因此作废，这是选它而不选器件属性的原因
   · 写完回读比对，不是打印"✓"就算完
 
@@ -17,14 +17,14 @@ import json, io, os, sys, time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from project import load_project
+import eda_cli
 import v2_rows
 
 COLOR = '#8896A6'
 FONT = 6
 BATCH = 10
 
-OPEN = ("await eda.dmt_EditorControl.openDocument('%s');"
-        "await new Promise(r=>setTimeout(r,1500));")
+OPEN = eda_cli.open_page_js("'%s'")
 
 
 def load_notes(root):
@@ -51,7 +51,7 @@ def main():
     for pg, v in plan.items():
         uuid = v['uuid']
         cur = read_existing(uuid)
-        if cur is None or (isinstance(cur, dict) and 'HTTP' in cur):
+        if cur is None:
             print('🔴 %s 读取失败 %s' % (pg, cur)); sys.exit(1)
         have = {'%s|%s|%s' % (c[0], c[1], c[2]) for c in cur}
 
@@ -82,11 +82,6 @@ def main():
                 "await eda.sch_PrimitiveText.create(x,y,s,0,'%s',null,%d,false,false,false);n++;}"
                 "return {made:n};" % (payload, COLOR, FONT))
             r = v2_rows.ex(js, timeout=200)
-            if isinstance(r, dict) and 'HTTP' in r:
-                print('   ⚠️ %s 批 %d 返回 %s —— 桥接超时不等于没执行，等 6s 后按内容幂等重跑'
-                      % (pg, i // BATCH, r))
-                time.sleep(6)
-                r = v2_rows.ex(js, timeout=200)
             print('   批 %-2d %s' % (i // BATCH, r))
 
     # ---- 写完回读核对 ----

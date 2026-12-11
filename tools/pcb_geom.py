@@ -88,7 +88,7 @@ def pick_netlist(netlist, designators):
     return hits[0]
 
 
-# 标准读数脚本（配 bridge.ex 用）：器件 / 焊盘 / 铜线弧 / 网表。读完用上面的函数算。
+# 标准读数脚本（配 eda_cli.ex 用）：器件 / 焊盘 / 铜线弧 / 网表。读完用上面的函数算。
 READ_PCB_JS = r'''
 const comps = (await eda.pcb_PrimitiveComponent.getAll()).map(c => { const j = JSON.parse(JSON.stringify(c));
   return {id: j.primitiveId, des: j.designator, layer: j.layer, x: j.x, y: j.y, rot: j.rotation}; });

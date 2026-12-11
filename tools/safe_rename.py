@@ -154,7 +154,7 @@ def _judge(changes, expected):
 
 if __name__ == '__main__':
     sys.path.insert(0, __import__('os').path.dirname(__import__('os').path.abspath(__file__)))
-    from bridge import ex
+    from eda_cli import ex
     if len(sys.argv) >= 2 and sys.argv[1] == 'show':
         show(ex); sys.exit(0)
     if len(sys.argv) == 4 and sys.argv[1] == 'board':

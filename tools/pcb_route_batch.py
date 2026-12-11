@@ -1,7 +1,7 @@
 """Additive PCB routing batches: offline compile by default, explicit live steps.
 
 Only standard-library dependencies. Importing this module performs no I/O.
-No delete/modify, automatic replay, bridge startup, document/window switching,
+No delete/modify, automatic replay, editor startup, document/window switching,
 or close/reopen APIs are provided. See PCB_ROUTING.md for operating limits.
 """
 import argparse
@@ -11,14 +11,12 @@ import json
 import math
 from pathlib import Path
 import sys
-import urllib.error
-import urllib.parse
-import urllib.request
+import eda_cli
 import uuid
 
 from project import load_project
 
-VERSION = 1
+VERSION = 2
 GROUPS = ('components', 'pads', 'lines', 'vias')
 MODULES = dict(zip(GROUPS, ('pcb_PrimitiveComponent', 'pcb_PrimitivePad',
                           'pcb_PrimitiveLine', 'pcb_PrimitiveVia')))
@@ -240,13 +238,6 @@ def validate_readback(before, after, operations, created, actual_nets, expected_
                 raise RouteError('Unexpected via type')
 
 
-def validate_bridge(url):
-    p = urllib.parse.urlsplit(url)
-    if p.scheme != 'http' or p.hostname not in ('127.0.0.1', 'localhost', '::1') or not p.port or p.path not in ('', '/') or p.query or p.fragment or p.username:
-        raise RouteError('Use an explicit existing local HTTP bridge URL and port')
-    return url.rstrip('/')
-
-
 def compile_plan(args):
     cfg = load_project(args.project)
     if not cfg.get('project_uuid') or not args.pcb_uuid or not args.owner:
@@ -264,7 +255,7 @@ def compile_plan(args):
     write_new(out/'plan.json', plan)
     manifest = {'version': VERSION, 'compiled_at': now(), 'mode': 'dry_run_not_applied',
                 'project_uuid': cfg['project_uuid'], 'pcb_uuid': args.pcb_uuid,
-                'project_config': cfg['file'], 'bridge': validate_bridge(args.bridge),
+                'project_config': cfg['file'],
                 'lock_file': str(Path(args.lock_file).resolve()), 'owner': args.owner,
                 'batch_size': args.batch_size, 'batches': batches,
                 'files_sha256': {f: sha(out/f) for f in ('baseline.json', 'frozen-netlist.json', 'plan.json')},
@@ -278,52 +269,26 @@ def compile_plan(args):
     return {'status': 'DRY_RUN', 'batches': len(batches), 'primitives': sum(map(len, batches)), 'evidence': str(out)}
 
 
-class HttpTransport:
-    """One request only; urllib errors propagate. No retry loop or bridge startup."""
-    def __init__(self, base, timeout=45):
-        self.base, self.timeout = validate_bridge(base), timeout
-
-    def request(self, method, endpoint, payload):
-        raw = None if payload is None else json.dumps(payload, ensure_ascii=True).encode('utf-8')
-        req = urllib.request.Request(self.base+endpoint, data=raw, method=method,
-                                     headers={'Content-Type': 'application/json'})
-        try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as response:
-                body = response.read().decode('utf-8')
-        except urllib.error.HTTPError as exc:
-            error = RouteError('HTTP %s; execution may be partial' % exc.code)
-            error.response_body = exc.read().decode('utf-8', errors='replace')
-            raise error from exc
-        try:
-            return json.loads(body)
-        except ValueError as exc:
-            error = RouteError('Non-JSON bridge response; execution state uncertain')
-            error.response_body = body
-            raise error from exc
-
-
 class Journal:
     def __init__(self, folder, transport):
         self.folder, self.transport, self.counter = folder, transport, 0
 
-    def request(self, method, endpoint, payload):
+    def call(self, command, code=None):
         self.counter += 1
         stem = '%03d' % self.counter
-        write_new(self.folder/(stem+'-request.json'), {'at': now(), 'method': method, 'endpoint': endpoint, 'payload': payload})
+        write_new(self.folder/(stem+'-request.json'), {'at': now(), 'command': command, 'code': code})
         try:
-            response = self.transport.request(method, endpoint, payload)
+            value = self.transport.doctor() if command == 'doctor' else self.transport.invoke(code, timeout=45)
         except Exception as exc:
-            write_new(self.folder/(stem+'-error.json'), {'at': now(), 'type': type(exc).__name__, 'error': str(exc), 'response_body': getattr(exc, 'response_body', None)})
+            write_new(self.folder/(stem+'-error.json'), {'at': now(), 'type': type(exc).__name__,
+                      'error': str(exc), 'detail': getattr(exc, 'detail', None)})
             raise
-        write_new(self.folder/(stem+'-response.json'), response)
-        return response
+        write_new(self.folder/(stem+'-response.json'), value)
+        return value
 
     def execute(self, code):
-        reply = self.request('POST', '/execute', {'code': code})
-        if not isinstance(reply, dict) or reply.get('success') is False or 'result' not in reply:
-            raise RouteError('Bridge execution failed; inspect full response evidence')
-        result = reply['result']
-        if isinstance(result, dict) and ('ABORT' in result or 'HTTP' in result):
+        result = self.call('invoke', code)
+        if isinstance(result, dict) and 'ABORT' in result:
             raise RouteError('EDA operation aborted; inspect full response evidence')
         return result
 
@@ -346,7 +311,7 @@ def check_lock(manifest, owner):
         raise RouteError('Lock heartbeat stale; owner must refresh it explicitly')
 
 
-def _live_step(evidence, owner, bridge, apply_one=None, checkpoint=False, transport=None):
+def _live_step(evidence, owner, session_id, apply_one=None, checkpoint=False, transport=None):
     out = Path(evidence).resolve()
     manifest = read_json(out/'manifest.json')
     if sha(out/'manifest.json') != read_json(out/'manifest-sha256.json')['sha256']:
@@ -378,12 +343,12 @@ def _live_step(evidence, owner, bridge, apply_one=None, checkpoint=False, transp
     name = ('checkpoint-after-%03d' % completed) if checkpoint else ('apply-%03d' % apply_one)
     attempt = out/'live'/name
     attempt.mkdir(exist_ok=False)  # Started, failed, interrupted and completed all block replay.
-    write_new(attempt/'started.json', {'at': now(), 'owner': owner, 'bridge': validate_bridge(bridge), 'completed_batches_before': completed, 'checkpoint': checkpoint})
-    journal = Journal(attempt, transport or HttpTransport(bridge))
+    write_new(attempt/'started.json', {'at': now(), 'owner': owner, 'session': session_id, 'completed_batches_before': completed, 'checkpoint': checkpoint})
+    journal = Journal(attempt, transport or eda_cli.Session(manifest['project_uuid'], session_id))
     try:
-        health = journal.request('GET', '/health', None)
-        if not isinstance(health, dict) or health.get('service') != 'easyeda-bridge' or health.get('edaConnected') is not True or health.get('edaWindowCount', 0) < 1:
-            raise RouteError('Existing bridge identity/connection not verified')
+        health = journal.call('doctor')
+        if not isinstance(health, dict) or any(health.get(k) is not True for k in ('connected', 'versionMatch', 'resultChannel')):
+            raise RouteError('CLI endpoint health not verified')
         check_lock(manifest, owner)
         if checkpoint:
             saved = journal.execute(guard_js(manifest, before, nets)+'return await eda.pcb_Document.save('+json.dumps(manifest['pcb_uuid'])+');')
@@ -395,7 +360,7 @@ def _live_step(evidence, owner, bridge, apply_one=None, checkpoint=False, transp
             operations = batches[apply_one]
             created = journal.execute(batch_js(manifest, before, nets, operations))
             write_new(attempt/'created.json', created)
-        # A separate /execute call is mandatory after mutation/save.
+        # A separate invoke call is mandatory after mutation/save.
         readback = journal.execute(readback_js(manifest))
         if not isinstance(readback, dict) or 'snapshot' not in readback or 'netlist' not in readback:
             raise RouteError('Invalid independent readback')
@@ -428,13 +393,13 @@ def _live_step(evidence, owner, bridge, apply_one=None, checkpoint=False, transp
         raise
 
 
-def live_step(evidence, owner, bridge, apply_one=None, checkpoint=False, transport=None):
+def live_step(evidence, owner, session_id, apply_one=None, checkpoint=False, transport=None):
     """Serialize commands sharing one evidence run; never acquire the EDA lock."""
     active = Path(evidence).resolve()/'ACTIVE.json'
     lease = {'token': str(uuid.uuid4()), 'at': now(), 'owner': owner}
     write_new(active, lease)
     try:
-        return _live_step(evidence, owner, bridge, apply_one, checkpoint, transport)
+        return _live_step(evidence, owner, session_id, apply_one, checkpoint, transport)
     finally:
         if active.exists() and read_json(active) == lease:
             active.unlink()  # Only our transient local lease, never the EDA lock.
@@ -443,12 +408,12 @@ def live_step(evidence, owner, bridge, apply_one=None, checkpoint=False, transpo
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument('--dry-run', action='store_true', help='Default: compile only, zero bridge calls')
+    mode.add_argument('--dry-run', action='store_true', help='Default: compile only, zero CLI calls')
     mode.add_argument('--apply-one', type=int, metavar='INDEX')
     mode.add_argument('--checkpoint', action='store_true')
     parser.add_argument('--evidence', required=True)
     parser.add_argument('--owner', required=True)
-    parser.add_argument('--bridge', required=True, help='Existing local bridge, explicitly verified by operator')
+    parser.add_argument('--session', help='Explicit editor session ID for a live step')
     parser.add_argument('--project')
     parser.add_argument('--pcb-uuid')
     parser.add_argument('--lock-file')
@@ -459,7 +424,9 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         if args.apply_one is not None or args.checkpoint:
-            result = live_step(args.evidence, args.owner, args.bridge, args.apply_one, args.checkpoint)
+            if not args.session:
+                raise RouteError('Live step requires --session')
+            result = live_step(args.evidence, args.owner, args.session, args.apply_one, args.checkpoint)
         else:
             for field in ('pcb_uuid', 'lock_file', 'baseline', 'frozen_netlist', 'plan'):
                 if not getattr(args, field):

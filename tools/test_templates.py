@@ -49,7 +49,7 @@ class ProjectScriptTemplate(unittest.TestCase):
                 with tempfile.TemporaryDirectory() as ws:
                     tools = os.path.join(ws, name, 'tools')
                     os.makedirs(tools)
-                    open(os.path.join(tools, 'bridge.py'), 'w').close()
+                    open(os.path.join(tools, 'eda_cli.py'), 'w').close()
                     deep = os.path.join(ws, 'my-board', 'eda')
                     os.makedirs(deep)
                     self.assertEqual(os.path.normcase(self.mod.find_eda_workflow(deep)),

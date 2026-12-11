@@ -4,11 +4,11 @@
 工具仓库（easyeda-ai-workflow，本地目录名随意，下面简称"工具仓库"）和项目仓库怎么分工（详见工具仓库 AGENTS.md「工具仓库和项目仓库的分工」）：
   - 工具仓库只放通用工具和样板，不含任何项目数据，可以公开；
   - 项目专用的东西（页 uuid、位号、网名、坐标、改图规则）只写在你的项目仓库里：project.json，或者照这个样板写的脚本；
-  - 项目脚本 import 工具仓库的 tools/（bridge、project、v2_rows…），**不要把那些脚本拷过来改**——
+  - 项目脚本 import 工具仓库的 tools/（eda_cli、project、v2_rows…），**不要把那些脚本拷过来改**——
     拷了就分叉，上游修的坑你拿不到；通用工具缺功能，就到工具仓库里加参数或 project.json 键，再回来调用。
 
 本样板只读：核对 project.json 和 EDA 里当前打开的工程对不对得上——工程 uuid 是不是同一个、各页 uuid 还在不在。
-它不切页、不写任何东西。改成你自己的脚本时，凡是会 openDocument（切页）的，开头加 bridge.remember_doc()（坑 #51）。
+它不切页、不写任何东西。改成你自己的脚本时，凡是会 openDocument（切页）的，开头加 eda_cli.remember_doc()（坑 #51）。
 
 用法（在项目目录里跑；project.py 会从当前目录向上找 project.json）：
     python -X utf8 eda/check_project_json.py [--project <项目目录>]
@@ -30,14 +30,14 @@ def find_eda_workflow(start=None):
     """返回工具仓库根目录；找不到就退出并说明怎么设。"""
     env = os.environ.get('EDA_WORKFLOW')
     if env:
-        if os.path.isfile(os.path.join(env, 'tools', 'bridge.py')):
+        if os.path.isfile(os.path.join(env, 'tools', 'eda_cli.py')):
             return os.path.abspath(env)
-        sys.exit('环境变量 EDA_WORKFLOW 指的目录里没有 tools/bridge.py：%s' % env)
+        sys.exit('环境变量 EDA_WORKFLOW 指的目录里没有 tools/eda_cli.py：%s' % env)
     d = os.path.abspath(start or os.path.dirname(os.path.abspath(__file__)))
     while True:
         for name in REPO_DIR_NAMES:
             cand = os.path.join(d, name)
-            if os.path.isfile(os.path.join(cand, 'tools', 'bridge.py')):
+            if os.path.isfile(os.path.join(cand, 'tools', 'eda_cli.py')):
                 return cand
         parent = os.path.dirname(d)
         if parent == d:
@@ -65,19 +65,14 @@ def compare(cfg, project_uuid, pages):
 
 def main(argv):
     sys.path.insert(0, os.path.join(find_eda_workflow(), 'tools'))
-    import bridge
+    import eda_cli
     import project
 
     path, argv = project.pop_project_arg(argv)
     cfg = project.load_project(path)
-    base = bridge.find_bridge()
-    if not base:
-        sys.exit('没找到桥接：先按工具手册 §0.3 起 Bridge，再连扩展')
-    info = bridge.ex('return await eda.dmt_Project.getCurrentProjectInfo();', base=base)
-    pages = bridge.ex('return await eda.dmt_Schematic.getAllSchematicPagesInfo();', base=base)
-    for r in (info, pages):
-        if isinstance(r, dict) and 'HTTP' in r:            # bridge.ex 的失败返回，不能当成功（坑 ㊾）
-            sys.exit('桥接调用失败：%r' % r)
+    session = eda_cli.project_session(cfg)
+    info = session.invoke('return await eda.dmt_Project.getCurrentProjectInfo();')
+    pages = session.invoke('return await eda.dmt_Schematic.getAllSchematicPagesInfo();')
     errors, notes = compare(cfg, (info or {}).get('uuid'), pages)
     for n in notes:
         print('  · ' + n)

@@ -2,9 +2,9 @@
 
 入口：[pcb_route_batch.py](pcb_route_batch.py)。测试：[test_pcb_route_batch.py](test_pcb_route_batch.py)。离线增量审计：[audit/README.md](audit/README.md)。
 
-本工具把已规划、已审查的少量新线和新过孔分批追加到当前 PCB。**默认只编译，不访问 bridge、不占 EDA 锁、不修改 PCB。它不是自动布线器，也不负责计算净距、阻抗、载流或自动铺铜。**
+本工具把已规划、已审查的少量新线和新过孔分批追加到当前 PCB。**默认只编译，不调用 CLI、不占 EDA 锁、不修改 PCB。它不是自动布线器，也不负责计算净距、阻抗、载流或自动铺铜。**
 
-只提供 `Line.create` / 贯通 `Via.create`，不提供删除、修改、移件、原理图同步、切窗口、开关文档、启动 bridge 或 `Via.modify`。项目 UUID 来自 `project.json`；PCB UUID 必须显式给出，不固化任何板子的 UUID。
+只提供 `Line.create` / 贯通 `Via.create`，不提供删除、修改、移件、原理图同步、切窗口、开关文档、启动新客户端 或 `Via.modify`。项目 UUID 来自 `project.json`；PCB UUID 必须显式给出，不固化任何板子的 UUID。
 
 ## 输入和离线编译
 
@@ -16,10 +16,10 @@
 - `plan.json`：`{"coordinate_units":"mil","lines":[...],"vias":[...]}`。线字段为 `net,layer,startX,startY,endX,endY,lineWidth`；过孔字段为 `net,x,y,holeDiameter,diameter`。可带 `label` / `links` 等说明，`links` 仅作外部审查用途，工具不据此宣称物理连通。
 - 独立几何/电气审查结果。工具的输入校验只确认非空已知网、有限数值、正宽度、合法孔盘尺寸、有效铜层、非零且为水平/垂直/45° 的线段、计划内无重复图元；**未完成实际净距审查的计划不能据此直接写板**。
 
-下列命令在本仓库根目录下运行，用示意目录：`<项目目录>` 换成实际项目，`<工作区>` 是放共享锁的工作区根目录；同时替换当前已存在的 bridge 端口、明确板 UUID 和锁 owner。路径有空格时保留双引号。`--evidence` 必须是项目中的**全新目录**，证据不得放进共享工具仓库。
+下列命令在本仓库根目录下运行，用示意目录：`<项目目录>` 换成实际项目，`<工作区>` 是放共享锁的工作区根目录；同时替换现有会话 ID、明确板 UUID 和锁 owner。路径有空格时保留双引号。`--evidence` 必须是项目中的**全新目录**，证据不得放进共享工具仓库。
 
 ```text
-python -X utf8 tools/pcb_route_batch.py --project "<项目目录>/project.json" --pcb-uuid "明确PCB_UUID" --bridge http://127.0.0.1:49620 --lock-file "<工作区>/.eda-lock.json" --owner "当前执行者" --baseline "<项目目录>/baseline.json" --frozen-netlist "<项目目录>/frozen-pcb-protel2.json" --plan "<项目目录>/plan.json" --evidence "<项目目录>/route-run-001"
+python -X utf8 tools/pcb_route_batch.py --project "<项目目录>/project.json" --pcb-uuid "明确PCB_UUID" --lock-file "<工作区>/.eda-lock.json" --owner "当前执行者" --baseline "<项目目录>/baseline.json" --frozen-netlist "<项目目录>/frozen-pcb-protel2.json" --plan "<项目目录>/plan.json" --evidence "<项目目录>/route-run-001"
 ```
 
 不写模式参数就等价于 `--dry-run`。默认把线与过孔合在一起按**总数最多 20 个**分批；可用 `--batch-size 10` 缩小，不能大于 20。只允许基线 `layers` 中处于 SHOW/HIDDEN 状态（1/2）的 `SIGNAL` 铜层；未使用层和丝印/文档层被拒绝。
@@ -37,16 +37,16 @@ python -X utf8 tools/pcb_route_batch.py --project "<项目目录>/project.json" 
 先由实际执行者按工程规则取得/维护共享锁（工作区根目录下的 `.eda-lock.json`，所有 Agent 约定同一个位置），确认用户没有同时编辑本板。工具**不自动获取、不改写、不释放** `--lock-file`：它只接受与编译 owner 完全一致、scope 为 `project_uuid/pcb_uuid`、UTC 带时区 ISO8601 `heartbeat` 在 5 分钟内的现有锁。别人的锁、过期锁、缺失锁一律停止。
 
 ```text
-python -X utf8 tools/pcb_route_batch.py --apply-one 0 --evidence "<项目目录>/route-run-001" --owner "当前执行者" --bridge http://127.0.0.1:49620
+python -X utf8 tools/pcb_route_batch.py --apply-one 0 --evidence "<项目目录>/route-run-001" --owner "当前执行者" --session "<会话ID>"
 ```
 
-每次只执行指定的**下一批**，不自动执行所有后续批次。桥接地址必须显式给出，工具只验证已有本地 bridge 的 health；不会扫到另一个端口后自动改用、不会切换活动窗口。
+每次只执行指定的**下一批**，不自动执行所有后续批次。实机命令须显式指定目标会话；工具核对工程和 PCB 身份，使用会话内的当前文档。
 
 执行顺序为：
 
-1. 拒绝已失败/不完整 run 和重放，检查输入哈希、现有锁、bridge 身份和连接。
+1. 拒绝已失败/不完整 run 和重放，检查输入哈希、现有锁、CLI 会话及工程身份。
 2. 在**同一个写调用的开头**核对项目、PCB、原始网表、全部已序列化四类图元字段；再次核对作用域后才逐个创建本批图元。
-3. 保存完整 create 返回；立即另起 `/execute` 回读四类原生图元、其余几何数组、层和网表。
+3. 保存完整 create 返回；立即另起 CLI 调用 回读四类原生图元、其余几何数组、层和网表。
 4. 验证所有旧对象完整字段不变，新增 ID 数量及种类恰好等于本批，新增对象字段符合计划。新坐标/宽度允许 `0.001 mil` 回读舍入误差，网名/层号/ID 精确匹配；该容差不是设计净距豁免。
 5. 留下 `verified.json`，下一批仅能使用这次真实读回 snapshot。批次成功只表示**独立回读通过**，不表示已保存、DRC 已通过或可投产。
 
@@ -60,7 +60,7 @@ python -X utf8 tools/pcb_route_batch.py --apply-one 0 --evidence "<项目目录>
 先按项目流程重建已有铺铜并完成本批该做的检查。工具的检查点**不会自动重建或改变 Pour**，也不会清除错误标记。
 
 ```text
-python -X utf8 tools/pcb_route_batch.py --checkpoint --evidence "<项目目录>/route-run-001" --owner "当前执行者" --bridge http://127.0.0.1:49620
+python -X utf8 tools/pcb_route_batch.py --checkpoint --evidence "<项目目录>/route-run-001" --owner "当前执行者" --session "<会话ID>"
 ```
 
 调用严格分开：作用域/几何/网表守卫 → `pcb_Document.save(明确PCB_UUID)`；**另起调用**独立 snapshot + 网表；再**另起调用** `pcb_Drc.check(true,false,true)`。不关闭重开。完整结果保存在 `live/checkpoint-after-NNN/`。

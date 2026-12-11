@@ -3,13 +3,13 @@
     python codex_independent_audit.py          # 冻结门禁：现场重导网表，按原始字节算 SHA，和项目最新的冻结文件比
     python codex_independent_audit.py pages    # 门禁过了以后，按 project.json 的 pages 逐页拉页数据（page-p1.json …）
 
-用到 project.json 的 bridge、project_uuid、pages、netlist_dir、freeze_glob；证据写到 audit_dir（默认 <项目根>/codex-live）。
+用到 project.json 的 project_uuid、pages、netlist_dir、freeze_glob；证据写到 audit_dir（默认 <项目根>/codex-live）。
 只读：openDocument 切页读、get*；跑完切回运行前的前台文档（#51）。跑之前确认用户不在 GUI 里。
-每次调桥接都留一份记录（<名字>.json）：成功记 response，失败记 http_error / url_error，然后以退出码 2 停下。
+每次 CLI 调用都留一份记录（<名字>.json）：成功记 response，失败记 cli_error，然后以退出码 2 停下。
 逐页拉之前核对门禁记录对的就是现役冻结文件（文件名和 SHA），并先清掉上一轮的 page-p*.json，免得新旧页数据混在一起。
 """
 from pathlib import Path
-import json, hashlib, urllib.request, urllib.error, datetime, time, atexit
+import json, hashlib, datetime
 
 import os, glob
 from _paths import cfg, fail, live_dir, read_json, utf8_stdio
@@ -39,29 +39,33 @@ def now():
 def record(name, value):
     (live_dir() / (name + '.json')).write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding='utf-8')
 
+def invoke(code):
+    config = cfg()  # 初始化项目搜索路径
+    from eda_cli import project_session
+    return project_session(config).invoke(code, timeout=40)
+
+
 def execute(name, code):
-    """调一次桥接 /execute，结果原样记进 <name>.json。连不上、HTTP 错误、回的不是 JSON、EDA 报错：记下来再 fail()。"""
-    url = cfg()['bridge']
-    req = urllib.request.Request(url+'/execute', data=json.dumps({'code':code}).encode(), headers={'Content-Type':'application/json'})
     try:
-        with urllib.request.urlopen(req, timeout=40) as resp:
-            result = json.load(resp)
-    except urllib.error.HTTPError as e:
-        body=e.read().decode('utf-8',errors='replace')
-        record(name, {'at':now(),'code':code,'http_error':e.code,'body':body})
-        fail('桥接返回 HTTP %s（记录在 %s.json）：%s' % (e.code, name, body[:200]))
-    except (urllib.error.URLError, OSError) as e:          # 连不上、超时
-        record(name, {'at':now(),'code':code,'url_error':str(e)})
-        fail('连不上桥接 %s（记录在 %s.json）：%s' % (url, name, e))
-    except ValueError as e:
-        record(name, {'at':now(),'code':code,'bad_response':str(e)})
-        fail('桥接回的不是 JSON（记录在 %s.json）：%s' % (name, e))
-    record(name, {'at':now(), 'code':code, 'response':result})
-    if not isinstance(result, dict) or not result.get('success'):
-        fail('桥接执行出错（记录在 %s.json）：%s' % (name, str(result.get('error') if isinstance(result, dict) else result)[:200]))
-    return result.get('result')
+        result = invoke(code)
+    except (RuntimeError, OSError, ValueError) as exc:
+        record(name, {'at': now(), 'code': code, 'cli_error': str(exc)})
+        fail('CLI 调用失败（记录在 %s.json）：%s' % (name, exc))
+    record(name, {'at': now(), 'code': code, 'response': {'success': True, 'result': result}})
+    return result
+
 
 JS_DOC = "const d=await eda.dmt_SelectControl.getCurrentDocumentInfo();return d?{uuid:d.uuid,tabId:d.tabId,documentType:d.documentType}:null;"
+
+def open_page(name, page):
+    code = ("const tab = await eda.dmt_EditorControl.openDocument(%s);"
+            "if (!tab || !(await eda.dmt_EditorControl.waitForDocumentReady(tab)))"
+            " throw Error('schematic did not become ready');"
+            "const doc = await eda.dmt_SelectControl.getCurrentDocumentInfo();"
+            "return doc?.uuid === %s && doc?.documentType === 1;") % (json.dumps(page), json.dumps(page))
+    if execute(name, code) is not True:
+        fail('当前图页与指定原理图不匹配')
+
 
 def restore(before, tag):
     # #51：还原到运行前的文档（activateDocument 只是激活已开的标签页，不算开 PCB），回读确认并留证据
@@ -73,28 +77,20 @@ def restore(before, tag):
 
 def freeze_gate():
     c = cfg()
-    base = baseline()                              # 配置问题先在这里报，再碰桥接
+    base = baseline()                              # 配置问题先在这里报，再连接 CLI
     p1 = page_uuids()[0]
     expected = hashlib.sha256(base.read_bytes()).hexdigest()
-    url = c['bridge']
+    before = execute('doc-before-gate', JS_DOC)
     try:
-        with urllib.request.urlopen(url+'/health', timeout=5) as resp:
-            health = json.load(resp)
-    except (urllib.error.URLError, OSError, ValueError) as e:
-        fail('连不上桥接 %s：%s（先确认桥接起着，project.json 的 bridge 地址对）' % (url, e))
-    record('health', health)
-    if health.get('service')!='easyeda-bridge' or health.get('edaWindowCount')!=1:
-        fail('桥接状态不对：service=%r，edaWindowCount=%r（要求恰好 1 个 EDA 窗口连着）' % (health.get('service'), health.get('edaWindowCount')))
-    record('window', health.get('activeWindowId'))   # 坑⑥：windowId 每次重连都变，只记录不断言
-    before=execute('doc-before-gate', JS_DOC); atexit.register(restore, before, 'gate')
-    execute('open-p1', "return await eda.dmt_EditorControl.openDocument('"+p1+"');")
-    time.sleep(1.5)
-    state=execute('scope', 'const p=await eda.dmt_Project.getCurrentProjectInfo(); const d=await eda.dmt_SelectControl.getCurrentDocumentInfo(); return {project:p.uuid,document:d};')
-    if c['project_uuid'] and state['project']!=c['project_uuid']:
-        fail('scope drift：EDA 里开着的工程是 %s，project.json 的 project_uuid 是 %s' % (state['project'], c['project_uuid']))
-    if (state.get('document') or {}).get('uuid')!=p1:
-        fail('scope drift：活动文档不是第一页 %s，而是 %s' % (p1, (state.get('document') or {}).get('uuid')))
-    data=execute('netlist-export', "const f=await eda.sch_ManufactureData.getNetlistFile('codex-independent','Protel2'); return {s:f?await f.text():''};")
+        open_page('open-p1', p1)
+        state=execute('scope', 'const p=await eda.dmt_Project.getCurrentProjectInfo(); const d=await eda.dmt_SelectControl.getCurrentDocumentInfo(); return {project:p.uuid,document:d};')
+        if c['project_uuid'] and state['project']!=c['project_uuid']:
+            fail('scope drift：EDA 里开着的工程是 %s，project.json 的 project_uuid 是 %s' % (state['project'], c['project_uuid']))
+        if (state.get('document') or {}).get('uuid')!=p1:
+            fail('scope drift：活动文档不是第一页 %s，而是 %s' % (p1, (state.get('document') or {}).get('uuid')))
+        data=execute('netlist-export', "const f=await eda.sch_ManufactureData.getNetlistFile('codex-independent','Protel2'); return {s:f?await f.text():''};")
+    finally:
+        restore(before, 'gate')
     raw=(data or {}).get('s','').encode('utf-8')
     if not raw:
         fail('网表导不出来（空）：多半是原理图 DRC 有 fatal，先在 EDA 里看')
@@ -120,8 +116,7 @@ def pull_pages():
         old.unlink()
     try:
         for i,page in enumerate(pages,1):
-            execute('open-p'+str(i), "return await eda.dmt_EditorControl.openDocument('"+page+"');")
-            time.sleep(1.5)
+            open_page('open-p'+str(i), page)
             code='const TARGET_PAGE='+json.dumps(page)+';const PROJECT_UUID='+json.dumps(project_uuid)+';'+(BASE/'codex_pull_page.js').read_text(encoding='utf-8')
             result=execute('page-p'+str(i),code)
             if not isinstance(result, dict) or not isinstance(result.get('components'), list) or not isinstance(result.get('wires'), list):

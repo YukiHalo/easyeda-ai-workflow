@@ -1,7 +1,7 @@
 """codex_* 审查脚本的离线回归：几何 / 解析的纯函数，加上"配置用到时才读、缺了就说人话退出"。
 
-不连桥接、不联网：要项目配置的用例在临时目录里造一份假的 project.json（EDA_PROJECT 指过去），用完还原；
-采集脚本用一个假桥接（替换 urllib.request.urlopen）跑通"门禁 → 逐页拉 → 几何"，time.sleep 和 atexit.register 也换掉。
+不启动客户端、不联网：要项目配置的用例在临时目录里造一份假的 project.json（EDA_PROJECT 指过去），用完还原；
+采集脚本用一个模拟 CLI 会话跑通"门禁 → 逐页拉 → 几何"。
 命令行用例起子进程，检查退出码、stderr 里有没有一句人话、有没有 Traceback；子进程不设 PYTHONUTF8，走本机编码的管道。
 """
 from contextlib import redirect_stderr, redirect_stdout
@@ -16,7 +16,6 @@ import sys
 import tempfile
 import unittest
 from unittest import mock
-import urllib.error
 
 import _paths
 import codex_distances
@@ -348,29 +347,15 @@ class IncrementTests(ProjectCase):
 
 # ── 采集脚本：假桥接，跑通门禁 → 逐页拉 → 几何 ───────────────────────────────
 
-class Resp(io.BytesIO):
-    """urlopen 的假响应：能 read()，能当上下文管理器。"""
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        self.close()
-
-
-class FakeBridge:
-    """离线假桥接：按 JS 代码的特征回话；不碰网络。pages = {页 uuid: 这一页的元件列表}。"""
+class FakeSession:
+    """根据当前图页返回数据，模拟独立 CLI 会话。"""
     def __init__(self, project_uuid, pages, netlist):
         self.project_uuid, self.pages, self.netlist = project_uuid, pages, netlist
         self.current, self.codes = 'user-doc', []
 
-    def __call__(self, req, timeout=None):
-        url = req if isinstance(req, str) else req.full_url
-        if url.endswith('/health'):
-            return Resp(json.dumps({'service': 'easyeda-bridge', 'edaConnected': True, 'edaWindowCount': 1,
-                                    'activeWindowId': 'w1'}).encode('utf-8'))
-        code = json.loads(req.data.decode('utf-8'))['code']
+    def __call__(self, code):
         self.codes.append(code)
-        opened = re.search(r"openDocument\('([^']+)'\)", code)
+        opened = re.search(r'openDocument\("([^"]+)"\)', code)
         if opened:
             self.current = opened.group(1)
             return self.ok(True)
@@ -390,41 +375,29 @@ class FakeBridge:
 
     @staticmethod
     def ok(value):
-        return Resp(json.dumps({'success': True, 'result': value}).encode('utf-8'))
+        return value
 
 
 class CollectorTests(ProjectCase):
-    def setUp(self):
-        for target in ('codex_independent_audit.time.sleep', 'codex_independent_audit.atexit.register'):
-            patcher = mock.patch(target)
-            patcher.start()
-            self.addCleanup(patcher.stop)
-
     def setup_project(self):
         self.make_project(project_uuid='proj-1')
         (self.root / 'netlist' / 'FREEZE-20260101-0000.enet.txt').write_bytes(OLD_NETLIST.encode('utf-8'))
-        return FakeBridge('proj-1', {'page-a': [part('U1', 0, 0, [('1', 0, 0), ('2', 10, 0)])],
+        return FakeSession('proj-1', {'page-a': [part('U1', 0, 0, [('1', 0, 0), ('2', 10, 0)])],
                                      'page-b': [part('C1', 0, 0, [('1', 0, 0), ('2', 10, 0)], {'Value': '100nF'})]},
                           OLD_NETLIST)
 
-    def gate_and_restore(self):
-        """跑门禁，再手动执行它登记的"退出时切回原文档"（atexit 在测试里被换掉了）。"""
-        run_quiet(codex_independent_audit.freeze_gate)
-        fn, *args = codex_independent_audit.atexit.register.call_args.args
-        run_quiet(fn, *args)
-
     def test_gate_pull_and_geometry_offline(self):
-        bridge = self.setup_project()
-        with mock.patch('urllib.request.urlopen', side_effect=bridge):
-            self.gate_and_restore()
-            self.assertEqual(bridge.current, 'user-doc')
+        session = self.setup_project()
+        with mock.patch('codex_independent_audit.invoke', side_effect=session):
+            run_quiet(codex_independent_audit.freeze_gate)
+            self.assertEqual(session.current, 'user-doc')
             gate = self.load('freeze-gate.json')
             self.assertTrue(gate['pass'])
             self.assertEqual(gate['frozen_file'], 'FREEZE-20260101-0000.enet.txt')
-            self.assertTrue(any("getNetlistFile('codex-independent','Protel2')" in c for c in bridge.codes))
+            self.assertTrue(any("getNetlistFile('codex-independent','Protel2')" in c for c in session.codes))
             self.put('page-p3.json', page_record(uuid='page-x'))                    # 上一轮剩下的页：这一轮要清掉
             run_quiet(codex_independent_audit.pull_pages)
-        self.assertEqual(bridge.current, 'user-doc')                                 # 切回了运行前的文档
+        self.assertEqual(session.current, 'user-doc')                                 # 切回了运行前的文档
         self.assertFalse((self.live / 'page-p3.json').exists())
         self.assertEqual([self.load('page-p%d.json' % i)['response']['result']['document']['uuid'] for i in (1, 2)],
                          ['page-a', 'page-b'])
@@ -433,46 +406,46 @@ class CollectorTests(ProjectCase):
         self.assertEqual([(c['ref'], c['page']) for c in self.load('live-parts.json')], [('U1', 'p1'), ('C1', 'p2')])
 
     def test_stale_gate_record_is_refused(self):
-        bridge = self.setup_project()
-        with mock.patch('urllib.request.urlopen', side_effect=bridge):
-            self.gate_and_restore()
+        session = self.setup_project()
+        with mock.patch('codex_independent_audit.invoke', side_effect=session):
+            run_quiet(codex_independent_audit.freeze_gate)
             (self.root / 'netlist' / 'FREEZE-20260102-0000.enet.txt').write_bytes(OLD_NETLIST.encode('utf-8'))
             self.assertExits(codex_independent_audit.pull_pages, says='重跑门禁')     # 有了更新的冻结（内容一样也不行）
         gate = self.load('freeze-gate.json')
         gate['frozen_file'] = 'FREEZE-20260102-0000.enet.txt'
         gate['frozen_sha256'] = hashlib.sha256(b'something else').hexdigest()        # 名字对、内容不对
         self.put('freeze-gate.json', gate)
-        with mock.patch('urllib.request.urlopen', side_effect=AssertionError('不该连桥接')):
+        with mock.patch('codex_independent_audit.invoke', side_effect=AssertionError('不该连接 EDA')):
             self.assertExits(codex_independent_audit.pull_pages, says='重跑门禁')
 
-    def test_unreachable_bridge_leaves_a_record_and_exits_2(self):
+    def test_unreachable_session_leaves_a_record_and_exits_2(self):
         self.setup_project()
-        refused = urllib.error.URLError('connection refused')
-        with mock.patch('urllib.request.urlopen', side_effect=refused):
-            self.assertExits(codex_independent_audit.freeze_gate, says='连不上桥接')
+        refused = RuntimeError('connection refused')
+        with mock.patch('codex_independent_audit.invoke', side_effect=refused):
+            self.assertExits(codex_independent_audit.freeze_gate, says='CLI 调用失败')
             self.put('freeze-gate.json', {'pass': True, 'frozen_file': 'FREEZE-20260101-0000.enet.txt',
                                           'frozen_sha256': hashlib.sha256(OLD_NETLIST.encode('utf-8')).hexdigest()})
-            self.assertExits(codex_independent_audit.pull_pages, says='连不上桥接')
-        self.assertIn('connection refused', self.load('doc-before-pages.json')['url_error'])
+            self.assertExits(codex_independent_audit.pull_pages, says='CLI 调用失败')
+        self.assertIn('connection refused', self.load('doc-before-pages.json')['cli_error'])
 
-    def test_http_error_on_a_page_is_recorded_and_geometry_refuses_it(self):
-        bridge = self.setup_project()
+    def test_cli_error_on_a_page_is_recorded_and_geometry_refuses_it(self):
+        session = self.setup_project()
 
-        def flaky(req, timeout=None):
-            if not isinstance(req, str) and b'TARGET_PAGE' in req.data and bridge.current == 'page-b':
-                raise urllib.error.HTTPError(req.full_url, 500, 'Internal Server Error', {}, io.BytesIO(b'bridge timeout'))
-            return bridge(req, timeout)
+        def flaky(code):
+            if 'TARGET_PAGE' in code and session.current == 'page-b':
+                raise RuntimeError('CLI request timed out')
+            return session(code)
 
-        with mock.patch('urllib.request.urlopen', side_effect=flaky):
-            self.gate_and_restore()
-            self.assertExits(codex_independent_audit.pull_pages, says='HTTP 500')
-        self.assertEqual(self.load('page-p2.json')['http_error'], 500)
-        self.assertEqual(bridge.current, 'user-doc')                                 # 失败了也切回原文档
+        with mock.patch('codex_independent_audit.invoke', side_effect=flaky):
+            run_quiet(codex_independent_audit.freeze_gate)
+            self.assertExits(codex_independent_audit.pull_pages, says='CLI request timed out')
+        self.assertEqual(self.load('page-p2.json')['cli_error'], 'CLI request timed out')
+        self.assertEqual(session.current, 'user-doc')                                 # 失败了也切回原文档
         self.put('parsed.json', parse(OLD_NETLIST))
         self.assertExits(codex_geometry.run, says='page-p2.json')
 
-    def test_config_problems_surface_before_any_bridge_call(self):
-        with mock.patch('urllib.request.urlopen', side_effect=AssertionError('bridge called')):
+    def test_config_problems_surface_before_any_cli_call(self):
+        with mock.patch('codex_independent_audit.invoke', side_effect=AssertionError('session called')):
             self.make_project()                                                     # 网表目录里还没有冻结文件
             self.assertExits(codex_independent_audit.freeze_gate, says='FREEZE-*.enet.txt')
             self.make_project(pages=[])                                             # 有冻结文件，但没配页

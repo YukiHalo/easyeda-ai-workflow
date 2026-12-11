@@ -28,7 +28,7 @@ import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-MANUAL = os.path.join(ROOT, 'docs', 'EDA工具手册-easyeda-api官方桥接-跨项目版.md')
+MANUAL = os.path.join(ROOT, 'docs', 'EDA工具手册-官方CLI-跨项目版.md')
 ARCHIVE = os.path.join(ROOT, 'docs', 'EDA工具手册-坑档案.md')
 BEGIN = '<!-- 以下由 tools/manual_index.py 生成：改《坑档案》后重跑，这一段不要手改 -->'
 END = '<!-- 生成结束 -->'
@@ -44,7 +44,7 @@ TAGS = [
     ('网表与 DRC', '导网表、比对、冻结、跑 DRC'),
     ('页面与文档', '开页、切文档、建板、改名'),
     ('PCB', 'PCB 读数、摆件、翻面、规则、板框、铺铜、布线'),
-    ('工具链与协作', '起桥接、多 Agent / 多设备协作、本地工具链、采购价格'),
+    ('工具链与协作', '会话连接、多 Agent / 多设备协作、本地工具链、采购价格'),
 ]
 TAG_NAMES = [t for t, _ in TAGS]
 
