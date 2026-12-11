@@ -38,11 +38,15 @@
 **接口索引**（调某个接口之前，先看它牵涉的坑；也可以直接在本文里搜接口名）
 
 - `dmt_EditorControl.activateDocument` → #51
+- `dmt_EditorControl.getCurrentRenderedAreaImage` → #96
+- `dmt_EditorControl.openDocument` → #96
 - `dmt_EditorControl.openLibraryDocument` → #85
 - `dmt_EditorControl.save` → ㊼
+- `dmt_EditorControl.waitForDocumentReady` → #96
 - `dmt_EditorControl.zoomTo` → #75
-- `dmt_Project.getCurrentProjectInfo` → #73
-- `dmt_SelectControl.getCurrentDocumentInfo` → #51
+- `dmt_EditorControl.zoomToAllPrimitives` → #96
+- `dmt_Project.getCurrentProjectInfo` → #73 #96
+- `dmt_SelectControl.getCurrentDocumentInfo` → #51 #96
 - `lib_Device.search` → ⑫ ㉜
 - `lib_Footprint.delete` → #66
 - `lib_Footprint.get` → #66
@@ -65,11 +69,14 @@
 - `pcb_PrimitivePad.net` → ㉙
 - `pcb_PrimitiveVia` → ㉘
 - `sch_Document.save` → ㉞ ㊼ #76
+- `sch_Document.waitForAllDocsConsistent` → #97
 - `sch_Drc` → ㉟ ㊾ #51
 - `sch_Drc.check` → ⑬ ㉛
 - `sch_ManufactureData.getExportDocumentFile` → #79
 - `sch_Netlist.getNetlist` → ③
 - `sch_PrimitiveAttribute.getAll` → #56
+- `sch_PrimitiveAttribute.modify` → #98
+- `sch_PrimitiveComponent.createNetPort` → #98
 - `sch_PrimitiveText.Content` → ㉘ #76
 - `sch_PrimitiveText.create` → ㊸ #76
 - `sch_PrimitiveText.delete` → #76
@@ -1364,6 +1371,7 @@ PCB 换封装后，位号、唯一身份、器件中心、转角和脚网都能�
 > 摘要：未命中须原样保留；删除必须显式声明，写入前对照允许删除的记录 ID。
 > 命中：
 > - 2026-11-06 实测。
+> - 2026-12-11，合并含空载荷的原生页时，先对整行做 `rstrip('|')` 会吃掉字段分隔符。应先按首个双竖线分头与载荷，仅从载荷末尾去掉一个记录终止符，保留空载荷记录。
 
 修整器件时，本地补丁函数将回调返回的假值视为删除，多条无关的 `LINE` 和 `WIRE` 随之消失。从操作前快照中筛出当前缺失的线记录，逐条补回，保留期间已经确认的编辑。恢复后重新导出网表，逐脚复核。
 
@@ -1394,3 +1402,40 @@ PCB 换封装后，位号、唯一身份、器件中心、转角和脚网都能�
 器件的焊盘和料号均在，原绑定的三维模型却无法用于机械装配核验。按外形尺寸和方向选择可用模型，仅更新模型绑定；随后在原生三维预览中核外形，在导出 STEP 中独立核目标实例数、平面位置、高度和转角。
 
 遇到模型缺失时，先对照封装与器件机械图，核查模型原点、轴向和安装面。导出后用独立工具打开 STEP，与板上位号逐一匹配；对有方向要求的器件再核朝向。分别比较模型字段、铜焊盘、采购属性和引脚网络，记录实际修改范围。
+
+<a name="pit-96"></a>
+
+### #96 ✅ CLI 后台已打开工程，桌面仍看不到图页
+
+> 标签：页面与文档、工具链与协作 ｜ 静默：是 ｜ 置顶：否 ｜ 频度初值：1
+> 摘要：交给人看图时打开可见会话，分别核对工程、活动页和画布范围。
+> 命中：
+> - 2026-12-11，V4.1.128 实测。后台已能导网表，桌面没有对应窗口；改开可见会话后，首次读取工程信息还短暂返回空值。
+
+用 `lceda-pro open --path "<工程.eprj3>" --headless false` 打开可见工程并记录返回的 session ID。在该会话中限时重读 `dmt_Project.getCurrentProjectInfo`，取得预期工程 UUID 后再开页。用 `dmt_EditorControl.openDocument` 打开目标页，等待 `dmt_EditorControl.waitForDocumentReady`，再从 `dmt_SelectControl.getCurrentDocumentInfo` 核对活动页 UUID。若超时，查现有会话及路径后再判断，避免重开多个窗口。
+
+首次展示时用 `dmt_EditorControl.zoomToAllPrimitives` 适应整页，再用 `dmt_EditorControl.getCurrentRenderedAreaImage` 看一次实际画布。实测刚开页时电路只出现在窗口一角。用户接手浏览后，批量渲染放到独立副本；收尾按 session ID 关闭自己创建的临时窗口。用户打开的参考窗口按其意愿正常关闭，留给编辑器处理待保存提示。
+
+<a name="pit-97"></a>
+
+### #97 ✅ 源码格式验证的外层调用成功，内层校验仍可失败
+
+> 标签：执行与回读、页面与文档 ｜ 静默：是 ｜ 置顶：否 ｜ 频度初值：1
+> 摘要：逐页读取 format validate 的 value.ok 和 summary，再从整工程导出网表并运行原生 DRC。
+> 命中：
+> - 2026-12-11，V4.1.128 实测。能打开并导网表的文件仍报 SCHEMA_REQUIRED；补齐对应记录后严格格式检查通过。
+
+运行 `lceda-pro format validate --file "<图页.esch2>"`。读取原始 JSON 时，同时检查外层 `ok`、内层 `value.ok` 和 `value.summary.error`。仓库的 `eda_cli._run` 已解包外层，调用者直接查返回值的 `ok` 和 `summary`。失败时按 `problems` 中的文档、记录和字段定位。本次涉及图页 `META.source`、文字的 `strikeout`、NC 属性的显示字段以及缺少缺省画布的提示。用同版本原生记录核对默认值，仅补确实缺失的字段。
+
+单页的外部父文档引用可产生 `REF_UNVERIFIABLE` 信息。回到目标工程核对实际父子关系，等 `sch_Document.waitForAllDocsConsistent` 完成，再导整机网表逐件逐脚比对并运行原生 DRC。多个副本合并前先列全工程位号与唯一 ID，检查重复后再建查询字典，避免后一个同名件覆盖前一个。
+
+<a name="pit-98"></a>
+
+### #98 ✅ 网表能读到端口名，画布上的名字仍可能隐藏或朝向器件
+
+> 标签：端口与网标、页面与文档 ｜ 静默：是 ｜ 置顶：否 ｜ 频度初值：1
+> 摘要：分别验端口电气连接和文字显示；只改目标端口的 Name 属性，检查上下两侧的文字朝向。
+> 命中：
+> - 2026-12-11，V4.1.128 实测。新建端口的 Name 可见性留空，另有竖向文字伸进芯片；逐脚网名本身正确。
+
+用 `sch_PrimitiveComponent.createNetPort` 放置端口后，按端口实例找到其 `Name` 属性。需要显示网名时，用 `sch_PrimitiveAttribute.modify` 显式设 `valueVisible: true`、`keyVisible: false`。分别检查芯片上下左右的标签，以文字实际边界调整对齐、字号和锚点。修整后复看原生画布，并确认引脚与网名的对应关系保持一致。
