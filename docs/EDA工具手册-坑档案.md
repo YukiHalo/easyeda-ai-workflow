@@ -63,6 +63,7 @@
 - `pcb_PrimitiveArc` → #70
 - `pcb_PrimitiveComponent.getAll` → #54 #57
 - `pcb_PrimitiveLine.getAll` → #70
+- `pcb_PrimitiveLine.modify` → #99
 - `pcb_PrimitivePad` → #67
 - `pcb_PrimitivePad.getAll` → ㉙ #54
 - `pcb_PrimitivePad.modify` → ㉘ #67 #75 #85
@@ -1424,6 +1425,7 @@ PCB 换封装后，位号、唯一身份、器件中心、转角和脚网都能�
 > 摘要：逐页读取 format validate 的 value.ok 和 summary，再从整工程导出网表并运行原生 DRC。
 > 命中：
 > - 2026-12-11，V4.1.128 实测。能打开并导网表的文件仍报 SCHEMA_REQUIRED；补齐对应记录后严格格式检查通过。
+> - 2026-12-15，4.1.128 本地导入的 PCB 副本在修改前已提示缺少 PREFERENCE.preferenceConfig 与部分 PRIMITIVE.display。单独对照并补齐副本的偏好及显示字段后，严格检查通过。不要把原始导出的缺项归因于新增的泪滴。
 
 运行 `lceda-pro format validate --file "<图页.esch2>"`。读取原始 JSON 时，同时检查外层 `ok`、内层 `value.ok` 和 `value.summary.error`。仓库的 `eda_cli._run` 已解包外层，调用者直接查返回值的 `ok` 和 `summary`。失败时按 `problems` 中的文档、记录和字段定位。本次涉及图页 `META.source`、文字的 `strikeout`、NC 属性的显示字段以及缺少缺省画布的提示。用同版本原生记录核对默认值，仅补确实缺失的字段。
 
@@ -1442,3 +1444,14 @@ PCB 换封装后，位号、唯一身份、器件中心、转角和脚网都能�
 用 `sch_PrimitiveComponent.createNetPort` 放置端口后，按端口实例找到其 `Name` 属性。需要显示网名时，用 `sch_PrimitiveAttribute.modify` 显式设 `valueVisible: true`、`keyVisible: false`。分别检查芯片上下左右的标签，以文字实际边界调整对齐、字号和锚点。修整后复看原生画布，并确认引脚与网名的对应关系保持一致。
 
 端口图形的旋转与网名文字的旋转可以独立。放大后沿导线观察接线点和图形的远端，若轮廓折回芯片，则绕原接线点将该端口实例旋转 180°。保留接线坐标、文字锚点、库符号及封装。另开副本重读，对照上下两侧放大图，并逐脚比较改前后的整机网表。
+
+<a name="pit-99"></a>
+
+### #99 ✅ 线宽变化后泪滴可能消失，DRC 无错误也要核查关联
+
+> 标签：PCB、引脚与几何 ｜ 静默：是 ｜ 置顶：否 ｜ 频度初值：1
+> 摘要：改线后独立回读 TEARDROP 的 refs、层、网络和轮廓。同规格直线接过孔可按 PCB 手册 §3.10.1 在副本中补建。
+> 命中：
+> - 2026-12-15，4.1.128 隐藏会话实测。缺少泪滴的副本网表与 DRC 均通过。补建后保存重开，修改一条关联线的宽度，编辑器仅删除了相应的泪滴。
+
+`doc format --type-name TPcbTeardrop` 提供记录格式。该版本的公开 API 未检出原生生成器。用 `pcb_PrimitiveLine.modify` 改线前，记录预期保留的关联。改线后另一次调用读取文档源码，对比 `TEARDROP` 及其引用的实际线、孔和焊盘。若线已拆分或 ID 改变，应按实际几何重新定位，不能直接写回旧引用。用原生工具或经验证的模板补齐后，重铺、核对网表与原生 DRC，再保存重开复核。
