@@ -52,6 +52,17 @@ python -X utf8 tools/eda_cli.py sessions
 3. 首次连接先在样板工程导出网表。已有设计迁移时，取同一版工程的旧冻结网表作逐脚比较。执行写入时用相同会话，检查写入返回、保存、独立回读和 DRC。接口签名用 `lceda-pro doc api --help` 查本机版本。
 4. 让 Agent 从本仓库 [AGENTS.md](AGENTS.md) 进入作业流程。
 
+## Agent 入口
+
+| 入口 | 何时使用 |
+|---|---|
+| [easyeda-api](skills/easyeda-api/SKILL.md) | 连接官方 CLI，查会话、工程、文档和 API，排查调用问题 |
+| [jlc-eda-drawing](skills/jlc-eda-drawing/SKILL.md) | 选料、画原理图、布局布线、审查与验收 |
+
+让 Agent 直接读取仓库中的入口，或将所需目录复制到 Agent 的技能目录。复制安装时，给 Agent 设置环境变量 `EDA_WORKFLOW_ROOT`，值为本仓库的本地根目录。已有同名入口时先备份，更新时只替换 `SKILL.md`，保留原有参考资料。
+
+两个入口都使用官方 CLI，无需启动旧桥接。具体流程以[操作手册](docs/EDA工具手册-官方CLI-跨项目版.md)为准。新建或换板设计先做[新板五问](docs/EDA作业通用手册-跨项目版.md#board-intake)。
+
 ## 三个真实客户端案例
 
 安装桌面客户端后，在仓库根目录运行。第二、三个案例各自生成独立的本地样板工程并使用单独会话，样板需能从客户端系统库取得示例元件 C25804。离线单元测试另见下文。
