@@ -15,6 +15,7 @@
 2. **先核对客户端与工程会话**：在本仓库运行 `python -X utf8 tools/eda_cli.py doctor`、`python -X utf8 tools/eda_cli.py sessions`。项目 UUID 与会话须匹配；一个工程有多个窗口时用 `EDA_SESSION` 指明。写之前再断言目标图页或 PCB 的 UUID。
 
 3. 定位项目：脚本按 `--project 路径` > 环境变量 `EDA_PROJECT` > 从 cwd 向上找 `project.json` 的顺序找配置。
+   **新建板或换到另一块板开始设计，必须先向用户提问。** 按[新板五问](docs/EDA作业通用手册-跨项目版.md#board-intake)确认首批装配、封装、板框与疏密、成本与稳定性、走线风格。先记下本板答案，再做成本预查、选料和设计。同一工程里的不同板分别确认。
    新项目：拷 `project.example.json` 到项目根，改名为 `project.json`，填页 uuid、工程 uuid、网表目录、冻结文件名模板、电源网。
 4. 画图、改图按手册 **§1.7 标准流程 + §2.14 脚本索引**，不要即兴调 API；每批写完都走一遍 **DRC → 网表 → SHA**（`tools/v2_refreeze.py`）。
 
