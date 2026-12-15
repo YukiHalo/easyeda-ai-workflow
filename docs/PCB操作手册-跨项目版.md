@@ -52,7 +52,7 @@ const lines = await eda.pcb_PrimitiveLine.getAll();
 const vias  = await eda.pcb_PrimitiveVia.getAll();
 // 字段:{net, x, y, holeDiameter, diameter, viaType, ...}
 
-// 创建(签名已核对官方 easyeda-api skill 包里的 references/classes/PCB_PrimitiveLine.md)
+// 创建前用 lceda-pro doc api --class-name PCB_PrimitiveLine --method-name create 核对签名
 await eda.pcb_PrimitiveLine.create(net, layer, x1, y1, x2, y2, lineWidth, primitiveLock);
 await eda.pcb_PrimitiveVia.create(net, x, y, holeDiameter, diameter, viaType, null, null, false);
 ```

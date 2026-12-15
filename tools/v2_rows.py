@@ -1,4 +1,4 @@
-"""行式建图 helper(easyeda-api 桥接版, 2026-09-10)
+"""行式建图 helper（嘉立创 EDA 专业版官方 CLI）
 用法: python tools/v2_rows.py <rows.json> [--no-verify]
 rows.json: {"page":"<页uuid>","lib":"<libraryUuid>","skipWire":["R1"],
             "rows":[{"des":"R2","uuid":"<deviceUuid>","x":300,"y":600,"nets":{"1":"NET_A","2":"GND"},"chip":false}, ...]}

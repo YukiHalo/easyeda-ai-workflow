@@ -54,14 +54,11 @@ python -X utf8 tools/eda_cli.py sessions
 
 ## Agent 入口
 
-| 入口 | 何时使用 |
-|---|---|
-| [easyeda-api](skills/easyeda-api/SKILL.md) | 连接官方 CLI，查会话、工程、文档和 API，排查调用问题 |
-| [jlc-eda-drawing](skills/jlc-eda-drawing/SKILL.md) | 选料、画原理图、布局布线、审查与验收 |
+[**easyeda-cli**](skills/easyeda-cli/SKILL.md) 统一处理编辑器连接、选料、原理图、PCB 和审查。新建或换板设计先做[新板五问](docs/EDA作业通用手册-跨项目版.md#board-intake)，具体步骤见[官方 CLI 操作手册](docs/EDA工具手册-官方CLI-跨项目版.md)。
 
-让 Agent 直接读取仓库中的入口，或将所需目录复制到 Agent 的技能目录。复制安装时，给 Agent 设置环境变量 `EDA_WORKFLOW_ROOT`，值为本仓库的本地根目录。已有同名入口时先备份，更新时只替换 `SKILL.md`，保留原有参考资料。
+可直接让 Agent 读取仓库内的入口。独立安装时，将 `skills/easyeda-cli` 复制到 Agent 的技能目录，并将环境变量 `EDA_WORKFLOW_ROOT` 指向本仓库的本地根目录。
 
-两个入口都使用官方 CLI，无需启动旧桥接。具体流程以[操作手册](docs/EDA工具手册-官方CLI-跨项目版.md)为准。新建或换板设计先做[新板五问](docs/EDA作业通用手册-跨项目版.md#board-intake)。
+从旧版迁移时，把 `easyeda-api` 和 `jlc-eda-drawing` 移出技能目录，将原来的调用名改为 `easyeda-cli`。重开会话后运行上面的两条只读命令，核对客户端和工程列表。
 
 ## 三个真实客户端案例
 
